@@ -72,6 +72,8 @@ export interface HeroUploadArgs {
   caption: string | null;
   /** Optional focal point (already validated); create-only. Absent ⇒ data unchanged. */
   focal?: HubHeroFocal | null;
+  /** Optional override of the Media data (default: `buildHeroMediaData`, the hero behaviour). */
+  mediaData?: Record<string, unknown>;
 }
 
 const defaultResolve = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((a) => a.address);
@@ -95,7 +97,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, timer]).finally(() => clearTimeout(t));
 }
 
-const fail = (code: HeroUploadCode, reason: string): HeroUploadResult => ({ ok: false, code, reason });
+const fail = (code: HeroUploadCode, reason: string): { ok: false; code: HeroUploadCode; reason: string } => ({ ok: false, code, reason });
 
 /** Read at most `max` bytes; `null` when the stream goes past the cap (the reader is cancelled). */
 async function readCapped(res: Response, max: number): Promise<Buffer | null> {
@@ -116,11 +118,18 @@ async function readCapped(res: Response, max: number): Promise<Buffer | null> {
   return Buffer.concat(chunks, total);
 }
 
-export async function uploadHeroMedia(payload: Payload, a: HeroUploadArgs, o: HeroUploadOptions, deps: HeroUploadDeps = {}): Promise<HeroUploadResult> {
+export type StrictImageResult = { ok: true; buffer: Buffer; mimetype: string } | { ok: false; code: HeroUploadCode; reason: string };
+
+/**
+ * The strict fetch half of `uploadHeroMedia` (DNS check, manual redirect, timeout, type,
+ * streamed byte cap, sniff, pixel cap), shared with the intake body-image path. Behaviour
+ * is exactly the pre-refactor inline code; it only stops before the Media create.
+ */
+export async function fetchStrictImage(rawUrl: string, o: HeroUploadOptions, deps: HeroUploadDeps = {}): Promise<StrictImageResult> {
   const doFetch: FetchFn = deps.fetch ?? ((u, i) => fetch(u, i));
   let url: URL;
   try {
-    url = new URL(a.url);
+    url = new URL(rawUrl);
   } catch {
     return fail("invalid_hero_url", "not a URL");
   }
@@ -182,14 +191,16 @@ export async function uploadHeroMedia(payload: Payload, a: HeroUploadArgs, o: He
     }
     if (dims.width * dims.height > cap) return fail("hero_too_large", `image over ${cap} pixels`);
   }
+  return { ok: true, buffer, mimetype };
+}
 
-  const name = o.filenameFor(mimetype.split("/")[1] || "jpg");
+async function createMediaFromBuffer(payload: Payload, tenantId: Id, data: Record<string, unknown>, buffer: Buffer, mimetype: string, name: string): Promise<HeroUploadResult> {
   try {
     const media = await scopedCreate({
       payload,
       collection: "media",
-      tenantId: a.tenantId,
-      data: buildHeroMediaData({ title: a.title, credit: a.credit, caption: a.caption, focal: a.focal }),
+      tenantId,
+      data,
       file: { data: buffer, mimetype, name, size: buffer.length },
     });
     const doc = media as { id: Id; filename?: string | null };
@@ -198,6 +209,35 @@ export async function uploadHeroMedia(payload: Payload, a: HeroUploadArgs, o: He
     payload.logger.warn(`[engine-hero] media create failed (${(err as Error).message})`);
     return fail("upload_failed", "media create failed");
   }
+}
+
+export async function uploadHeroMedia(payload: Payload, a: HeroUploadArgs, o: HeroUploadOptions, deps: HeroUploadDeps = {}): Promise<HeroUploadResult> {
+  const got = await fetchStrictImage(a.url, o, deps);
+  if (!got.ok) return got;
+  const name = o.filenameFor(got.mimetype.split("/")[1] || "jpg");
+  const data = a.mediaData ?? buildHeroMediaData({ title: a.title, credit: a.credit, caption: a.caption, focal: a.focal });
+  return createMediaFromBuffer(payload, a.tenantId, data, got.buffer, got.mimetype, name);
+}
+
+export interface BodyImageUploadArgs {
+  tenantId: Id;
+  /** Tenant slug, stored as the Media `prefix` (same value the tenantKeyPrefix hook fills). */
+  prefix: string;
+  url: string;
+  alt: string;
+  credit: string;
+}
+
+/**
+ * Intake body image (wad-multi-image P1): same strict fetch as the hero, Media data
+ * `{alt, credit, prefix}` only (no caption, no focal). The caller validates the URL
+ * (`validateHeroFetchUrl`) and the host allow-list first.
+ */
+export async function uploadBodyImageMedia(payload: Payload, a: BodyImageUploadArgs, o: HeroUploadOptions, deps: HeroUploadDeps = {}): Promise<HeroUploadResult> {
+  const got = await fetchStrictImage(a.url, o, deps);
+  if (!got.ok) return got;
+  const name = o.filenameFor(got.mimetype.split("/")[1] || "jpg");
+  return createMediaFromBuffer(payload, a.tenantId, { alt: a.alt, credit: a.credit, prefix: a.prefix }, got.buffer, got.mimetype, name);
 }
 
 /** The intake create-path behaviour, byte for byte (see the header). */
