@@ -72,8 +72,6 @@ export interface HeroUploadArgs {
   caption: string | null;
   /** Optional focal point (already validated); create-only. Absent ⇒ data unchanged. */
   focal?: HubHeroFocal | null;
-  /** Optional override of the Media data (default: `buildHeroMediaData`, the hero behaviour). */
-  mediaData?: Record<string, unknown>;
 }
 
 const defaultResolve = async (host: string): Promise<string[]> => (await lookup(host, { all: true })).map((a) => a.address);
@@ -194,7 +192,7 @@ export async function fetchStrictImage(rawUrl: string, o: HeroUploadOptions, dep
   return { ok: true, buffer, mimetype };
 }
 
-async function createMediaFromBuffer(payload: Payload, tenantId: Id, data: Record<string, unknown>, buffer: Buffer, mimetype: string, name: string): Promise<HeroUploadResult> {
+async function createMediaFromBuffer(payload: Payload, tenantId: Id, data: Record<string, unknown>, buffer: Buffer, mimetype: string, name: string, logTag: "engine-hero" | "body-images"): Promise<HeroUploadResult> {
   try {
     const media = await scopedCreate({
       payload,
@@ -206,7 +204,7 @@ async function createMediaFromBuffer(payload: Payload, tenantId: Id, data: Recor
     const doc = media as { id: Id; filename?: string | null };
     return { ok: true, id: doc.id, filename: doc.filename ?? name };
   } catch (err) {
-    payload.logger.warn(`[engine-hero] media create failed (${(err as Error).message})`);
+    payload.logger.warn(`[${logTag}] media create failed (${(err as Error).message})`);
     return fail("upload_failed", "media create failed");
   }
 }
@@ -215,8 +213,8 @@ export async function uploadHeroMedia(payload: Payload, a: HeroUploadArgs, o: He
   const got = await fetchStrictImage(a.url, o, deps);
   if (!got.ok) return got;
   const name = o.filenameFor(got.mimetype.split("/")[1] || "jpg");
-  const data = a.mediaData ?? buildHeroMediaData({ title: a.title, credit: a.credit, caption: a.caption, focal: a.focal });
-  return createMediaFromBuffer(payload, a.tenantId, data, got.buffer, got.mimetype, name);
+  const data = buildHeroMediaData({ title: a.title, credit: a.credit, caption: a.caption, focal: a.focal });
+  return createMediaFromBuffer(payload, a.tenantId, data, got.buffer, got.mimetype, name, "engine-hero");
 }
 
 export interface BodyImageUploadArgs {
@@ -237,7 +235,7 @@ export async function uploadBodyImageMedia(payload: Payload, a: BodyImageUploadA
   const got = await fetchStrictImage(a.url, o, deps);
   if (!got.ok) return got;
   const name = o.filenameFor(got.mimetype.split("/")[1] || "jpg");
-  return createMediaFromBuffer(payload, a.tenantId, { alt: a.alt, credit: a.credit, prefix: a.prefix }, got.buffer, got.mimetype, name);
+  return createMediaFromBuffer(payload, a.tenantId, { alt: a.alt, credit: a.credit, prefix: a.prefix }, got.buffer, got.mimetype, name, "body-images");
 }
 
 /** The intake create-path behaviour, byte for byte (see the header). */

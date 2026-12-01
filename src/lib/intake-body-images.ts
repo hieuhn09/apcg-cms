@@ -16,6 +16,15 @@ export const BODY_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"] as con
 export const BODY_IMAGES_BUDGET_MS = 12_000;
 export const BODY_IMAGE_TIMEOUT_MS = 6_000;
 export const BODY_IMAGES_CONCURRENCY = 3;
+/**
+ * Hard wall-clock ceiling for the WHOLE body-image step (lookup, fetch, R2 + sharp Media
+ * create, reuse update). The 12 s budget above only gates the START of an image; this one
+ * bounds every await, so a hung dep cannot push the intake request to its 60 s maxDuration.
+ * When it fires the article is written without body images (every image `budget`).
+ */
+export const BODY_IMAGES_HARD_DEADLINE_MS = 20_000;
+/** Pixel cap per body image, any type (the hero keeps its 50 MP JPEG/PNG cap). */
+export const BODY_IMAGE_MAX_PIXELS = 16_000_000;
 
 export interface IntakeBodyImage {
   url: string;

@@ -10,11 +10,16 @@
  *   its list is empty).
  *
  * Per image (array order, ≤ 3 in flight, never more than k Media): reuse an existing
- * `bodyimg-<sha256>.<ext>` Media of the tenant (no fetch; alt/credit refreshed when they
- * differ), else validate the URL (https, no userinfo, exact host list, no internal/private
- * host), fetch strictly (5 MB, jpeg/png/webp, sniff, pixel cap) and create the Media with
+ * `bodyimg-<sha256>.<ext>` Media of the tenant (no fetch; only an EMPTY alt/credit is
+ * filled, a non-empty value edited in /admin is kept), else validate the URL (https, no
+ * userinfo, no explicit port other than 443, exact host list, no internal/private host),
+ * fetch strictly (5 MB, jpeg/png/webp, sniff, 16 MP) and create the Media with
  * `{alt, credit, prefix: tenant slug}`. A returned filename that differs from the requested
  * one means Payload renamed it (`-N`): recorded as `renamed`, the id is still used.
+ * Upload node ids are keyed on the INPUT index of the image (stable under partial failure).
+ *
+ * The whole step races BODY_IMAGES_HARD_DEADLINE_MS: past it the original body is returned
+ * with every image dropped as `budget`; late completions only touch private state.
  */
 import type { Payload } from "payload";
 import { scopedFind, scopedUpdate } from "@/lib/scoped";
@@ -24,7 +29,9 @@ import { bodyImagesAllowLocal, bodyImagesUrlHosts, isBodyImagesTenant } from "@/
 import {
   BODY_IMAGES_BUDGET_MS,
   BODY_IMAGES_CONCURRENCY,
+  BODY_IMAGES_HARD_DEADLINE_MS,
   BODY_IMAGE_MAX_BYTES,
+  BODY_IMAGE_MAX_PIXELS,
   BODY_IMAGE_TIMEOUT_MS,
   BODY_IMAGE_TYPES,
   bodyImageMediaName,
@@ -45,8 +52,8 @@ export interface FoundBodyMedia {
 export interface BodyImagesDeps {
   /** Existing Media of the tenant whose filename is one of `names` (lowest id first). */
   find: (names: string[]) => Promise<FoundBodyMedia | null>;
-  /** Refresh alt + credit of a reused Media. */
-  update: (id: Id, data: { alt: string; credit: string }) => Promise<void>;
+  /** Fill an empty alt and/or credit of a reused Media (never overwrites a non-empty value). */
+  update: (id: Id, data: { alt?: string; credit?: string }) => Promise<void>;
   /** Strict fetch + Media create. */
   upload: (img: IntakeBodyImage, o: { timeoutMs: number; allowLocal: boolean; filenameFor: (ext: string) => string }) => Promise<HeroUploadResult>;
   now?: () => number;
@@ -86,6 +93,8 @@ export interface RunBodyImagesArgs {
   images: IntakeBodyImage[];
   deps: BodyImagesDeps;
   env?: Env;
+  /** Override of BODY_IMAGES_HARD_DEADLINE_MS (tests only). */
+  deadlineMs?: number;
 }
 
 type Outcome = { ok: true; id: Id; created: boolean; renamed: boolean; updated: boolean } | { ok: false; code: BodyImageCode; reason?: string };
@@ -95,7 +104,27 @@ export async function runBodyImages(a: RunBodyImagesArgs): Promise<BodyImagesRes
   const hosts = bodyImagesUrlHosts(env);
   if (!isBodyImagesTenant(a.tenantSlug, env) || a.images.length === 0 || hosts.length === 0) return { body: a.body, summary: null };
 
-  const summary: BodyImagesSummary = { received: a.images.length, slots: 0, placed: 0, created: 0, reused: 0, renamed: 0, updated: 0, dropped: [] };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<BodyImagesResult>((resolve) => {
+    timer = setTimeout(() => {
+      const s = emptySummary(a.images.length);
+      s.dropped = a.images.map((_, index) => ({ index, code: "budget" as const }));
+      resolve({ body: a.body, summary: s });
+    }, a.deadlineMs ?? BODY_IMAGES_HARD_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([runBodyImagesInner(a, hosts, env), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function emptySummary(received: number): BodyImagesSummary {
+  return { received, slots: 0, placed: 0, created: 0, reused: 0, renamed: 0, updated: 0, dropped: [] };
+}
+
+async function runBodyImagesInner(a: RunBodyImagesArgs, hosts: string[], env: Env): Promise<BodyImagesResult> {
+  const summary = emptySummary(a.images.length);
   try {
     const allowLocal = bodyImagesAllowLocal(env);
     const now = a.deps.now ?? Date.now;
@@ -132,6 +161,7 @@ export async function runBodyImages(a: RunBodyImagesArgs): Promise<BodyImagesRes
       });
     }
     const ids: Id[] = [];
+    const keys: number[] = [];
     for (let index = 0; index < outcomes.length; index++) {
       const o = outcomes[index]; // holes = never started (k reached): trimmed
       if (!o) {
@@ -143,13 +173,14 @@ export async function runBodyImages(a: RunBodyImagesArgs): Promise<BodyImagesRes
         continue;
       }
       ids.push(o.id);
+      keys.push(index);
       if (o.created) summary.created++;
       else summary.reused++;
       if (o.renamed) summary.renamed++;
       if (o.updated) summary.updated++;
     }
     if (ids.length === 0) return { body: a.body, summary };
-    const placed = placeBodyImages(a.body, ids);
+    const placed = placeBodyImages(a.body, ids, keys);
     summary.placed = placed.placed;
     return { body: placed.body, summary };
   } catch (err) {
@@ -165,6 +196,9 @@ async function processOne(img: IntakeBodyImage, deps: BodyImagesDeps, hosts: str
 
   const check = validateHeroFetchUrl(img.url, { allowLocal, hosts });
   if (!check.ok) return { ok: false, code: "invalid_url", reason: check.reason };
+  // Body images only: an explicit port other than 443 is refused (the hero check is not
+  // changed). `new URL` already drops ":443" for https. Local probe (allowLocal) exempt.
+  if (!allowLocal && check.url.port !== "" && check.url.port !== "443") return { ok: false, code: "invalid_url", reason: "port not allowed" };
 
   let requested = "";
   const res = await deps.upload(img, {
@@ -183,9 +217,13 @@ async function processOne(img: IntakeBodyImage, deps: BodyImagesDeps, hosts: str
 
 async function reuse(found: FoundBodyMedia, img: IntakeBodyImage, deps: BodyImagesDeps): Promise<Outcome> {
   let updated = false;
-  if ((found.alt ?? "") !== img.alt || (found.credit ?? "") !== img.credit) {
+  // Human edits in /admin win: only an empty alt/credit is filled.
+  const fill: { alt?: string; credit?: string } = {};
+  if (!(found.alt ?? "").trim()) fill.alt = img.alt;
+  if (!(found.credit ?? "").trim()) fill.credit = img.credit;
+  if (fill.alt !== undefined || fill.credit !== undefined) {
     try {
-      await deps.update(found.id, { alt: img.alt, credit: img.credit });
+      await deps.update(found.id, fill);
       updated = true;
     } catch {
       // keep the old id; alt/credit stay as stored
@@ -209,15 +247,34 @@ export function payloadBodyImagesDeps(payload: Payload, tenantId: Id, tenantSlug
       uploadBodyImageMedia(
         payload,
         { tenantId, prefix: tenantSlug, url: img.url, alt: img.alt, credit: img.credit },
-        { maxBytes: BODY_IMAGE_MAX_BYTES, allowedTypes: BODY_IMAGE_TYPES, timeoutMs: o.timeoutMs, sniff: true, allowLocal: o.allowLocal, filenameFor: o.filenameFor },
+        { maxBytes: BODY_IMAGE_MAX_BYTES, allowedTypes: BODY_IMAGE_TYPES, timeoutMs: o.timeoutMs, sniff: true, allowLocal: o.allowLocal, filenameFor: o.filenameFor, maxPixels: () => BODY_IMAGE_MAX_PIXELS },
         fetchDeps,
       ),
   };
 }
 
+/**
+ * Intake response field: counts + dropped reason codes only (no URLs, no free-text reason).
+ * Only added to the response when the step ran (`summary` non-null).
+ */
+export interface BodyImagesResponse {
+  placed: number;
+  dropped: number;
+  reasons: Partial<Record<BodyImageCode, number>>;
+}
+
+export function bodyImagesResponse(summary: BodyImagesSummary): BodyImagesResponse {
+  const reasons: Partial<Record<BodyImageCode, number>> = {};
+  for (const d of summary.dropped) reasons[d.code] = (reasons[d.code] ?? 0) + 1;
+  return { placed: summary.placed, dropped: Math.max(0, summary.received - summary.placed), reasons };
+}
+
 /** Route entry point: never throws. */
 export async function applyIntakeBodyImages(args: { payload: Payload; tenantId: Id; tenantSlug: string; body: unknown; images: IntakeBodyImage[] }): Promise<BodyImagesResult> {
   try {
+    if (args.images.length > 0 && isBodyImagesTenant(args.tenantSlug) && bodyImagesUrlHosts().length === 0) {
+      args.payload.logger.warn(`[body-images] tenant ${args.tenantSlug} is switched on but ENGINE_BODY_IMAGES_URL_HOSTS is empty: ${args.images.length} image(s) skipped (fail-closed)`);
+    }
     return await runBodyImages({ tenantSlug: args.tenantSlug, body: args.body, images: args.images, deps: payloadBodyImagesDeps(args.payload, args.tenantId, args.tenantSlug) });
   } catch {
     return { body: args.body, summary: null };

@@ -49,7 +49,7 @@ import { checkIntakeSingleHome, isSingleHomeRuleError, humanErrorMessage } from 
 import { parseImageCaption, parseIntakeHeroFocal } from "@/lib/intake-hero-caption";
 import { uploadHeroLenient } from "@/lib/engine-hero-upload";
 import { parseIntakeBodyImages, type IntakeBodyImage } from "@/lib/intake-body-images";
-import { applyIntakeBodyImages } from "@/lib/intake-body-images-core";
+import { applyIntakeBodyImages, bodyImagesResponse, type BodyImagesSummary } from "@/lib/intake-body-images-core";
 
 // Same ceiling as the engine hero route; the body-image step stays under a 12 s budget.
 export const maxDuration = 60;
@@ -288,7 +288,8 @@ export async function POST(request: Request): Promise<Response> {
     // `id` duplicates `articleId`: the live engine clients read `id` (or
     // `doc.id`) off the response to store cmsPostId. Dropping it would silently
     // break the engine's article↔CMS link on cutover.
-    return json({ ok: true, id, articleId: id, status: landedStatus, engineDraftId }, 201);
+    // `bodyImages` (counts + reason codes, no URL) only when the step ran: off ⇒ byte-identical.
+    return json({ ok: true, id, articleId: id, status: landedStatus, engineDraftId, ...(bodyImagesStep.summary ? { bodyImages: bodyImagesResponse(bodyImagesStep.summary) } : {}) }, 201);
   } catch (err) {
     // A single-home rule rejection from the hook (defence in depth) is a
     // terminal 422, not a retryable 500. Every other error keeps its behaviour.
@@ -373,7 +374,7 @@ async function refreshExisting(args: {
   }
 
   // Body images run only when the body is written (not locked), after every gate above.
-  let bodyImagesSummary: unknown = null;
+  let bodyImagesSummary: BodyImagesSummary | null = null;
   if ("body" in data) {
     const step = await applyIntakeBodyImages({ payload, tenantId: tenant.id, tenantSlug: String(tenant.slug ?? ""), body: data.body, images: bodyImages });
     data.body = step.body;
@@ -390,7 +391,7 @@ async function refreshExisting(args: {
   });
   await logActivity({ payload, eventType: "engine_write_accepted", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, targetCollection: "articles", targetId: articleId, detail: { refreshed: true, skipped: [...locked], ...(bodyImagesSummary ? { bodyImages: bodyImagesSummary } : {}) } });
   // `id` alias — see the note on the create-path response.
-  return json({ ok: true, id: articleId, articleId, status: "refreshed", skippedLockedFields: [...locked] }, 200);
+  return json({ ok: true, id: articleId, articleId, status: "refreshed", skippedLockedFields: [...locked], ...(bodyImagesSummary ? { bodyImages: bodyImagesResponse(bodyImagesSummary) } : {}) }, 200);
 }
 
 // ── Taxonomy resolution (all tenant-scoped) ─────────────────────────────────

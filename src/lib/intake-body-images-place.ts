@@ -70,8 +70,12 @@ export interface PlaceResult {
   placed: number;
 }
 
-/** Insert one upload node per media id (array order kept). Returns a new tree. */
-export function placeBodyImages(lex: unknown, mediaIds: ReadonlyArray<number | string>): PlaceResult {
+/**
+ * Insert one upload node per media id (array order kept). Returns a new tree.
+ * `nodeKeys[i]` (default `i`) keys the node id of `mediaIds[i]`: the caller passes the INPUT
+ * index of each image so a partial failure does not shift the ids of the others.
+ */
+export function placeBodyImages(lex: unknown, mediaIds: ReadonlyArray<number | string>, nodeKeys?: ReadonlyArray<number>): PlaceResult {
   const kids = rootChildren(lex);
   if (!kids || mediaIds.length === 0) return { body: lex, placed: 0 };
   const m = kids.filter(isPlainParagraph).length;
@@ -92,7 +96,7 @@ export function placeBodyImages(lex: unknown, mediaIds: ReadonlyArray<number | s
     const following = kids[idx + 1];
     // Never adjacent to an upload already in the body.
     if (isNode(following) && following.type === "upload") return;
-    next.push(bodyImageUploadNode(i, mediaIds[i]!));
+    next.push(bodyImageUploadNode(nodeKeys?.[i] ?? i, mediaIds[i]!));
     placed++;
   });
   return placed ? { body: withRootChildren(lex, next), placed } : { body: lex, placed: 0 };
