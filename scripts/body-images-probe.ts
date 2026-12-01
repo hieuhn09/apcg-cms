@@ -206,6 +206,7 @@ async function main(): Promise<void> {
     const mcT0 = await mediaCount(T.id);
     const ra = await intake("dtw", pillarSlugT, { bodyImages: three }, `${RUN}-a`);
     check("(a) 201 created", ra.status === 201, `${ra.status} ${JSON.stringify(ra.json)}`);
+    check("(a) response bodyImages = {placed 3, dropped 0, reasons {}} (no URL)", JSON.stringify(ra.json.bodyImages) === JSON.stringify({ placed: 3, dropped: 0, reasons: {} }), JSON.stringify(ra.json.bodyImages));
     info(`(g) intake with 3 images took ${ra.ms} ms (engine client timeout 25 000 ms)`);
     check("(g) intake with 3 images well under the 25 s engine timeout", ra.ms < 25_000, `${ra.ms} ms`);
     const aDoc = ra.id != null ? await readMain(ra.id) : ({} as Doc);
@@ -238,6 +239,7 @@ async function main(): Promise<void> {
     const rb2 = await intake("dtw", pillarSlugT, { bodyImages: three }, `${RUN}-a`);
     const b2 = ra.id != null ? await readMain(ra.id) : ({} as Doc);
     check("(b) both refreshes 200 refreshed", rb1.status === 200 && rb2.status === 200 && rb1.json.status === "refreshed", `${rb1.status}/${rb2.status}`);
+    check("(b) refresh response bodyImages placed 3", (rb2.json.bodyImages as { placed?: number } | undefined)?.placed === 3, JSON.stringify(rb2.json.bodyImages));
     check("(b) Media count of dtw unchanged", (await mediaCount(T.id)) === mcB0, `${mcB0} -> ${await mediaCount(T.id)}`);
     check("(b) JSON.stringify(body) identical between refresh 1 and 2", JSON.stringify(b1.body) === JSON.stringify(b2.body));
     check("(b) still exactly 3 upload nodes, same media ids as create", uploadsOf(b2.body).length === 3 && JSON.stringify(uploadsOf(b2.body).map((u) => u.value)) === JSON.stringify(ups.map((u) => u.value)));
@@ -283,6 +285,8 @@ async function main(): Promise<void> {
     const sumE = ((rowE?.detail as Record<string, unknown> | undefined)?.bodyImages ?? {}) as { dropped?: Array<{ code: string }> };
     check("(e) 201, no upload node, no new Media", re.status === 201 && uploadsOf(eDoc.body).length === 0 && (await mediaCount(T.id)) === mcE0, `${re.status}`);
     check("(e) dropped with invalid_url", sumE.dropped?.[0]?.code === "invalid_url", JSON.stringify(sumE));
+    check("(e) response bodyImages = {placed 0, dropped 1, reasons {invalid_url 1}}, no URL", JSON.stringify(re.json.bodyImages) === JSON.stringify({ placed: 0, dropped: 1, reasons: { invalid_url: 1 } }) && !JSON.stringify(re.json).includes("localhost"), JSON.stringify(re.json.bodyImages));
+    check("(d) response has no bodyImages (tenant off)", !("bodyImages" in rd.json), JSON.stringify(rd.json));
 
     /* (f) Payload filename behaviour, in-process */
     console.log("\n[f] Payload filename collision behaviour (in-process)");
