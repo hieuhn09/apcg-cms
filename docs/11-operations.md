@@ -360,6 +360,31 @@ the `engine_write_accepted` activity row `detail`). Old image bytes stay reachab
 source URL is reachable from Vercel and on the host allowlist. `internal error` (500):
 read the `integration_error` activity row for the detail.
 
+## Engine intake body images
+
+`bodyImages` on `POST /api/engine/intake` (contract: [08-content-engine-integration.md](08-content-engine-integration.md)
+"Body images") ships OFF. Owner steps, in this order:
+
+1. Set `ENGINE_BODY_IMAGES_URL_HOSTS` to the engine's Supabase storage host (exact
+   hostname, e.g. `<project>.supabase.co`; no wildcard) on this project's Vercel env.
+   Without it nothing runs (fail-closed).
+2. Set `ENGINE_BODY_IMAGES_TENANTS=wad` (CSV of tenant slugs, exact match) on Preview
+   first to test, Production only when the engine side is ready; Redeploy after each change.
+3. The engine record needs only `create_article` (plus `update_article` for refreshes).
+
+Never set `ENGINE_BODY_IMAGES_ALLOW_LOCAL` on Vercel (it is ignored there anyway).
+
+**Rollback:** remove the slug from `ENGINE_BODY_IMAGES_TENANTS` and Redeploy: new articles
+get no body images; articles that already have them keep them, but a later engine
+refresh of such an article rebuilds the body WITHOUT images. Code rollback = revert the
+PR (no migration). Media already created stay (harmless).
+
+**Check:** the `engine_write_accepted` activity row of an article has
+`detail.bodyImages` (`created`, `reused`, `renamed`, `dropped[{index, code}]`). Codes:
+`invalid_url` (scheme/host/userinfo, see `reason`, e.g. `host not allowed`),
+`invalid_hero_url` (private address / redirect), `fetch_failed`, `hero_not_an_image`,
+`hero_too_large`, `upload_failed`, `budget`, `trimmed` (more images than slots), `error`.
+
 ## Token rotation
 
 `tsx scripts/mint-token.ts read --tenant <slug>` / `engine --engine "<name>"`.
