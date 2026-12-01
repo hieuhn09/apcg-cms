@@ -1,0 +1,283 @@
+/**
+ * npm run test:engine-body-images — orchestration of intake body images with fake deps
+ * (fake Payload, fake fetch/DNS/measure): no DB, no network.
+ */
+import { before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import sharp from "sharp";
+import type { Payload } from "payload";
+import { payloadBodyImagesDeps, runBodyImages, type BodyImagesDeps } from "./intake-body-images-core";
+import { bodyImageMediaName, bodyImageMediaNames, type IntakeBodyImage } from "./intake-body-images";
+import type { HeroUploadDeps } from "./engine-hero-upload";
+
+const HOST = "img.example.com";
+const ENV = { ENGINE_BODY_IMAGES_TENANTS: "wad", ENGINE_BODY_IMAGES_URL_HOSTS: HOST };
+const p = (t: string) => ({ type: "paragraph", version: 1, children: [{ type: "text", version: 1, text: t }] });
+const body = (m: number) => ({ root: { type: "root", version: 1, children: Array.from({ length: m }, (_, i) => p(`p${i}`)) } });
+const img = (n: number, url = `https://${HOST}/a/${n}.jpg`): IntakeBodyImage => ({ url, credit: `Credit ${n}`, alt: `Alt ${n}` });
+const uploads = (b: unknown) => (b as { root: { children: Array<Record<string, unknown>> } }).root.children.filter((n) => n.type === "upload").map((n) => n.value);
+
+let JPEG: Buffer;
+before(async () => {
+  JPEG = await sharp({ create: { width: 2, height: 2, channels: 3, background: "#fff" } }).jpeg().toBuffer();
+});
+
+/** Counting fake deps (no SSRF path; used for gate / k / budget / concurrency logic). */
+function fakeDeps(o: { found?: Record<string, { id: number; alt?: string; credit?: string }>; fail?: Set<string>; delay?: number; rename?: boolean; updateThrows?: boolean } = {}) {
+  const calls = { find: 0, update: 0, upload: 0, inFlight: 0, maxInFlight: 0, updates: [] as unknown[] };
+  let nextId = 500;
+  const deps: BodyImagesDeps = {
+    find: async (names) => {
+      calls.find++;
+      for (const n of names) if (o.found?.[n]) return o.found[n]!;
+      return null;
+    },
+    update: async (id, data) => {
+      calls.update++;
+      calls.updates.push([id, data]);
+      if (o.updateThrows) throw new Error("x");
+    },
+    upload: async (i, opt) => {
+      calls.upload++;
+      calls.inFlight++;
+      calls.maxInFlight = Math.max(calls.maxInFlight, calls.inFlight);
+      await new Promise((r) => setTimeout(r, o.delay ?? 1));
+      calls.inFlight--;
+      if (o.fail?.has(i.url)) return { ok: false, code: "fetch_failed", reason: "x" };
+      const name = opt.filenameFor("jpeg");
+      return { ok: true, id: nextId++, filename: o.rename ? name.replace(".jpeg", "-1.jpeg") : name };
+    },
+  };
+  return { deps, calls };
+}
+
+describe("runBodyImages gate (byte-identical off path)", () => {
+  it("should call no deps when the tenant is off, the field is absent, or the host list is empty", async () => {
+    const b = body(6);
+    for (const [env, images, slug] of [
+      [{}, [img(1)], "wad"],
+      [ENV, [img(1)], "gcv"],
+      [ENV, [], "wad"],
+      [{ ENGINE_BODY_IMAGES_TENANTS: "wad" }, [img(1)], "wad"],
+      [{ ENGINE_BODY_IMAGES_TENANTS: "wad", ENGINE_BODY_IMAGES_URL_HOSTS: " , " }, [img(1)], "wad"],
+    ] as const) {
+      const { deps, calls } = fakeDeps();
+      const r = await runBodyImages({ tenantSlug: slug, body: b, images: [...images], deps, env });
+      assert.equal(r.summary, null);
+      assert.equal(r.body, b, "same object");
+      assert.equal(calls.find + calls.upload + calls.update, 0);
+    }
+  });
+  it("k = 0 (too few paragraphs) ⇒ no lookup, no fetch, all trimmed", async () => {
+    const { deps, calls } = fakeDeps();
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(1), images: [img(1), img(2)], deps, env: ENV });
+    assert.equal(calls.find + calls.upload, 0);
+    assert.equal(r.summary?.slots, 0);
+    assert.deepEqual(r.summary?.dropped.map((d) => d.code), ["trimmed", "trimmed"]);
+  });
+});
+
+describe("runBodyImages happy path, reuse, k, concurrency", () => {
+  it("creates media and places them in array order", async () => {
+    const { deps } = fakeDeps();
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(8), images: [img(1), img(2), img(3)], deps, env: ENV });
+    assert.deepEqual(uploads(r.body), [500, 501, 502]);
+    assert.equal(r.summary?.created, 3);
+    assert.equal(r.summary?.placed, 3);
+  });
+  it("should reuse an existing bodyimg Media without fetching and update alt/credit when they differ", async () => {
+    const i1 = img(1);
+    const i2 = img(2);
+    const { deps, calls } = fakeDeps({ found: { [bodyImageMediaNames(i1.url)[1]!]: { id: 9, alt: "old", credit: "Credit 1" }, [bodyImageMediaNames(i2.url)[0]!]: { id: 10, alt: "Alt 2", credit: "Credit 2" } } });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(6), images: [i1, i2], deps, env: ENV });
+    assert.equal(calls.upload, 0);
+    assert.deepEqual(calls.updates, [[9, { alt: "Alt 1", credit: "Credit 1" }]]);
+    assert.deepEqual(uploads(r.body), [9, 10]);
+    assert.equal(r.summary?.reused, 2);
+    assert.equal(r.summary?.updated, 1);
+  });
+  it("update failure keeps the old id", async () => {
+    const i1 = img(1);
+    const { deps } = fakeDeps({ updateThrows: true, found: { [bodyImageMediaNames(i1.url)[0]!]: { id: 9, alt: "x", credit: "y" } } });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [i1], deps, env: ENV });
+    assert.deepEqual(uploads(r.body), [9]);
+  });
+  it("should record 'renamed' when the created filename differs from the requested name and keep the id", async () => {
+    const { deps } = fakeDeps({ rename: true });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1)], deps, env: ENV });
+    assert.equal(r.summary?.renamed, 1);
+    assert.deepEqual(uploads(r.body), [500]);
+  });
+  it("should never create more than k Media with 3 parallel downloads and keep array order", async () => {
+    const { deps, calls } = fakeDeps({ delay: 5 });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [1, 2, 3, 4, 5, 6, 7].map((n) => img(n)), deps, env: ENV });
+    assert.equal(r.summary?.slots, 2);
+    assert.equal(calls.upload, 2, "only k started");
+    assert.ok(calls.maxInFlight <= 2);
+    assert.deepEqual(uploads(r.body), [500, 501]);
+    assert.equal(r.summary?.dropped.filter((d) => d.code === "trimmed").length, 5);
+  });
+  it("failed images free their slot for the next one; never more than 3 in flight", async () => {
+    const fail = new Set([img(1).url, img(2).url]);
+    const { deps, calls } = fakeDeps({ fail, delay: 5 });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(12), images: [1, 2, 3, 4, 5, 6, 7].map((n) => img(n)), deps, env: ENV });
+    assert.ok(calls.maxInFlight <= 3);
+    assert.equal(r.summary?.created, 5);
+    assert.equal(uploads(r.body).length, 5);
+    assert.deepEqual(r.summary?.dropped.map((d) => [d.index, d.code]), [[0, "fetch_failed"], [1, "fetch_failed"]]);
+  });
+  it("race: upload_failed then the name is found ⇒ reuse", async () => {
+    const i1 = img(1);
+    let finds = 0;
+    const deps: BodyImagesDeps = {
+      find: async () => (finds++ === 0 ? null : { id: 77, alt: "Alt 1", credit: "Credit 1" }),
+      update: async () => {},
+      upload: async () => ({ ok: false, code: "upload_failed", reason: "unique" }),
+    };
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(2), images: [i1], deps, env: ENV });
+    assert.deepEqual(uploads(r.body), [77]);
+  });
+  it("should stop starting images once the 12 s budget is spent and record 'budget'", async () => {
+    let t = 0;
+    const { deps } = fakeDeps();
+    const timed: BodyImagesDeps = { ...deps, now: () => t, upload: async (i, o) => { assert.ok(o.timeoutMs <= 6000); t += 7000; return deps.upload(i, o); } };
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(14), images: [1, 2, 3, 4, 5, 6, 7].map((n) => img(n)), deps: { ...timed, find: async () => null }, env: { ...ENV } });
+    assert.ok((r.summary?.dropped.filter((d) => d.code === "budget").length ?? 0) > 0);
+  });
+  it("per-image timeout is min(6 s, remaining budget)", async () => {
+    const seen: number[] = [];
+    const { deps } = fakeDeps();
+    for (const [late, expected] of [[0, 6000], [10_000, 2000]] as const) {
+      let n = 0;
+      seen.length = 0;
+      await runBodyImages({
+        tenantSlug: "wad", body: body(4), images: [img(1)], env: ENV,
+        deps: { ...deps, now: () => (n++ === 0 ? 0 : late), upload: async (i, o) => { seen.push(o.timeoutMs); return deps.upload(i, o); } },
+      });
+      assert.deepEqual(seen, [expected]);
+    }
+  });
+  it("should return a summary and never throw when any dep throws", async () => {
+    const deps: BodyImagesDeps = { find: async () => { throw new Error("db"); }, update: async () => {}, upload: async () => { throw new Error("x"); } };
+    const b = body(4);
+    const r = await runBodyImages({ tenantSlug: "wad", body: b, images: [img(1)], deps, env: ENV });
+    assert.equal(r.body, b);
+    assert.equal(r.summary?.dropped[0]?.code, "error");
+    const r2 = await runBodyImages({ tenantSlug: "wad", body: b, images: [img(1)], deps: { ...deps, now: () => { throw new Error("clock"); } }, env: ENV });
+    assert.equal(r2.body, b);
+    assert.ok(r2.summary);
+  });
+});
+
+/** The real deps over a fake Payload + fake network: exercises validate + strict fetch + create data. */
+function realPath(fetchDeps: HeroUploadDeps, opts: { createThrows?: boolean; filenameSuffix?: string } = {}) {
+  const creates: Array<Record<string, unknown>> = [];
+  const finds: Array<Record<string, unknown>> = [];
+  let fetches = 0;
+  const payload = {
+    find: async (a: Record<string, unknown>) => { finds.push(a); return { docs: [] }; },
+    update: async () => ({}),
+    create: async (a: Record<string, unknown>) => {
+      if (opts.createThrows) throw new Error("db down");
+      creates.push(a);
+      const f = a.file as { name: string };
+      return { id: 900 + creates.length, filename: opts.filenameSuffix ? f.name.replace(".", `${opts.filenameSuffix}.`) : f.name };
+    },
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+  } as unknown as Payload;
+  const wrapped: HeroUploadDeps = {
+    resolveHost: fetchDeps.resolveHost ?? (async () => ["93.184.216.34"]),
+    measure: fetchDeps.measure,
+    fetch: async (u, i) => { fetches++; return (fetchDeps.fetch ?? (async () => new Response(JPEG as unknown as BodyInit, { headers: { "content-type": "image/jpeg" } })))(u, i); },
+  };
+  return { deps: payloadBodyImagesDeps(payload, 3, "wad", wrapped), creates, finds, fetches: () => fetches };
+}
+
+describe("real deps: SSRF + strict fetch", () => {
+  it("should create body Media with prefix=tenant slug, alt+credit, no caption, no focal", async () => {
+    const rp = realPath({});
+    const i1 = img(1);
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [i1], deps: rp.deps, env: ENV });
+    assert.equal(rp.creates.length, 1);
+    const c = rp.creates[0]!;
+    assert.equal(c.collection, "media");
+    assert.deepEqual(c.data, { alt: "Alt 1", credit: "Credit 1", prefix: "wad", tenant: 3 });
+    assert.equal((c.file as { name: string }).name, bodyImageMediaName(i1.url, "jpeg"));
+    assert.equal(r.summary?.renamed, 0);
+    const f = rp.finds[0]!;
+    assert.equal(f.sort, "id");
+    assert.equal(f.limit, 1);
+    assert.deepEqual((f.where as { and: unknown[] }).and[1], { filename: { in: bodyImageMediaNames(i1.url) } });
+  });
+  it("detects a Payload -N rename through the real create path", async () => {
+    const rp = realPath({}, { filenameSuffix: "-1" });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1)], deps: rp.deps, env: ENV });
+    assert.equal(r.summary?.renamed, 1);
+    assert.deepEqual(uploads(r.body), [901]);
+  });
+  it("should drop http://, userinfo, internal, private-IP, off-list hosts without fetching", async () => {
+    const env = { ENGINE_BODY_IMAGES_TENANTS: "wad", ENGINE_BODY_IMAGES_URL_HOSTS: `${HOST},localhost,10.0.0.1,*.example.com,metadata.google.internal` };
+    for (const url of [
+      `http://${HOST}/a.jpg`,
+      `https://u:p@${HOST}/a.jpg`,
+      "https://localhost/a.jpg",
+      "https://metadata.google.internal/a.jpg",
+      "https://10.0.0.1/a.jpg",
+      "https://other.example.com/a.jpg",
+      "https://evil.test/a.jpg",
+    ]) {
+      const rp = realPath({});
+      const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1, url)], deps: rp.deps, env });
+      assert.equal(rp.fetches(), 0, url);
+      assert.equal(rp.creates.length, 0, url);
+      assert.equal(r.summary?.dropped[0]?.code, "invalid_url", url);
+      assert.equal(uploads(r.body).length, 0);
+    }
+  });
+  it("drops a host that resolves to a private address, a redirect, a non-image, GIF/SVG", async () => {
+    const cases: Array<[HeroUploadDeps, string]> = [
+      [{ resolveHost: async () => ["127.0.0.1"] }, "invalid_hero_url"],
+      [{ fetch: async () => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } }) }, "invalid_hero_url"],
+      [{ fetch: async () => new Response("<html>", { headers: { "content-type": "text/html" } }) }, "hero_not_an_image"],
+      [{ fetch: async () => new Response(Buffer.from("GIF89a....."), { headers: { "content-type": "image/gif" } }) }, "hero_not_an_image"],
+      [{ fetch: async () => new Response(Buffer.from("GIF89a....."), { headers: { "content-type": "image/jpeg" } }) }, "hero_not_an_image"],
+      [{ fetch: async () => new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } }) }, "hero_not_an_image"],
+      [{ fetch: async () => new Response(null, { status: 404 }) }, "fetch_failed"],
+    ];
+    for (const [d, code] of cases) {
+      const rp = realPath(d);
+      const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1)], deps: rp.deps, env: ENV });
+      assert.equal(r.summary?.dropped[0]?.code, code);
+      assert.equal(rp.creates.length, 0);
+    }
+  });
+  it("should reject body images over 5 MB and GIF/SVG", async () => {
+    const big = Buffer.concat([JPEG.subarray(0, 3), Buffer.alloc(5 * 1024 * 1024 + 10)]);
+    for (const headers of [{ "content-type": "image/jpeg" }, { "content-type": "image/jpeg", "content-length": String(big.length) }] as Array<Record<string, string>>) {
+      const rp = realPath({ fetch: async () => new Response(big as unknown as BodyInit, { headers }) });
+      const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1)], deps: rp.deps, env: ENV });
+      assert.equal(r.summary?.dropped[0]?.code, "hero_too_large");
+    }
+    const rp = realPath({ measure: async () => ({ width: 10_000, height: 10_000 }) });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1)], deps: rp.deps, env: ENV });
+    assert.equal(r.summary?.dropped[0]?.code, "hero_too_large");
+  });
+  it("Media create failure drops that image only; others still placed", async () => {
+    const rp = realPath({}, { createThrows: true });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1)], deps: rp.deps, env: ENV });
+    assert.equal(r.summary?.dropped[0]?.code, "upload_failed");
+    let n = 0;
+    const rp2 = realPath({ fetch: async () => (n++ === 0 ? new Response(null, { status: 500 }) : new Response(JPEG as unknown as BodyInit, { headers: { "content-type": "image/jpeg" } })) });
+    const r2 = await runBodyImages({ tenantSlug: "wad", body: body(6), images: [img(1), img(2)], deps: rp2.deps, env: ENV });
+    assert.equal(uploads(r2.body).length, 1);
+  });
+  it("allowLocal (local probe only) lets http + loopback through", async () => {
+    const env = { ...ENV, ENGINE_BODY_IMAGES_URL_HOSTS: "127.0.0.1", ENGINE_BODY_IMAGES_ALLOW_LOCAL: "true" };
+    const rp = realPath({});
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1, "http://127.0.0.1:9/a.jpg")], deps: rp.deps, env });
+    assert.equal(r.summary?.created, 1);
+    const rp2 = realPath({});
+    const r2 = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [img(1, "http://127.0.0.1:9/a.jpg")], deps: rp2.deps, env: { ...env, VERCEL_ENV: "preview" } });
+    assert.equal(r2.summary?.dropped[0]?.code, "invalid_url");
+  });
+});
