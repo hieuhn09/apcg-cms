@@ -66,6 +66,7 @@ Content-Type: application/json
   items `{ "url", "credit", "alt" }` placed as `upload` nodes inside the Lexical body.
   See **Body images** below. Absent, empty, all-malformed, or a tenant not switched on
   ⇒ the write, the response and the activity row are exactly as without the field.
+  When the step runs, the 201/200 response gains `bodyImages` (see below).
 
 ### Body images (`bodyImages`)
 
@@ -83,27 +84,40 @@ Content-Type: application/json
   more than 7 ⇒ the first 7. Never a 400.
 - `url` MUST be a stable public URL (no signed/expiring query): the dedupe key is
   sha256 of the trimmed URL string, so a different URL means a new Media.
-- Fetch: `https` only (no userinfo, no internal names, no private IPs), host in
+- Fetch: `https` only (no userinfo, no explicit port other than 443, no internal names,
+  no private IPs), host in
   `ENGINE_BODY_IMAGES_URL_HOSTS` — EXACT hostnames, lowercase, NO wildcard
   (`*.supabase.co` matches nothing). Every DNS answer must be public, redirects are
   refused, 5 MB cap (streamed), only `image/jpeg`, `image/png`, `image/webp` (magic bytes
-  checked; GIF/SVG refused), pixel cap per type. Bytes are stored as received: Central
+  checked; GIF/SVG refused), 16 MP pixel cap for every type (the hero keeps its own caps). Bytes are stored as received: Central
   does not re-encode, rotate or strip EXIF (the engine normalises before storing).
 - Media: tenant-scoped, `prefix` = tenant slug, `alt` + `credit` from the item, no
   caption, filename `bodyimg-<sha256 32 hex>.<jpeg|png|webp>`. An existing Media with that
-  name is reused without a fetch (its `alt`/`credit` are updated when they differ).
+  name is reused without a fetch; only an EMPTY `alt`/`credit` is filled from the item,
+  a non-empty value (e.g. edited in /admin) is never overwritten.
+- Body Media are created under the engine's `create_article` permission, exactly like
+  the intake hero (no separate media permission). The host allow-list is ONE list
+  shared by every enabled tenant.
 - Placement: with M plain paragraphs, k = min(N, floor(M/2)) images, each right after a
   paragraph, never before the first paragraph, never two in a row, in array order.
   Images beyond k are not fetched.
-- Budget: at most 3 in flight, ≤ 6 s per image, ≤ 12 s in total (below the engine
-  client's 25 s timeout); the route's `maxDuration` is 60.
+- Budget: at most 3 in flight, ≤ 6 s per image, no image STARTS after 12 s, and a hard
+  20 s deadline (`BODY_IMAGES_HARD_DEADLINE_MS`) over the whole step (lookups, fetches,
+  Media create, reuse update): past it the article is written with NO body images and
+  every image is dropped as `budget`. The route's `maxDuration` is 60.
+- Upload node ids are keyed on the input index of the image, so a partial failure does
+  not change the ids of the other images.
 - Refresh (same `engineDraftId`): the body is rebuilt from markdown and the images are
   placed again (reused, not duplicated); a locked `body` is not touched and no image
   is fetched. Refreshing while the switch is OFF rebuilds the body WITHOUT images.
 - Any per-image failure drops that image; the article is still created/refreshed.
   The `engine_write_accepted` activity row then carries `detail.bodyImages` (counts and
-  per-index drop codes, no URLs, no credits). The response shape never changes.
-- `ENGINE_BODY_IMAGES_ALLOW_LOCAL=true` relaxes http/loopback for the local probe only
+  per-index drop codes, no URLs, no credits), and the response carries
+  `"bodyImages": { "placed": n, "dropped": n, "reasons": { "<code>": n } }` (counts and
+  codes only). When the step did not run, neither appears.
+- An enabled tenant with images but an empty host list logs one warn
+  (`[body-images] … ENGINE_BODY_IMAGES_URL_HOSTS is empty`, no URL).
+- `ENGINE_BODY_IMAGES_ALLOW_LOCAL=true` relaxes http/loopback/explicit ports for the local probe only
   and is ignored when `VERCEL_ENV` is set or `NODE_ENV=production`.
 
 ## Responses
