@@ -375,6 +375,10 @@ Postgres instance in deployed environments.
 
 ---
 
+## Media filename collisions (Payload 3.85.1, found 01-12-26 in the body-images probe)
+
+Payload 3.85.1 renames a duplicate upload filename to `-1`, `-2`, ... (`getSafeFilename`), and its duplicate check filters by `prefix` ONLY when `data.prefix` is passed to `create`. `generateFileData` runs BEFORE `beforeValidate`, so the multi-tenant `tenantKeyPrefix` hook is too late to influence the name. To get deterministic per-tenant filenames (for example the content-addressed `bodyimg-<sha256 32 hex>.<ext>` used by engine intake body images), pass `prefix: tenant.slug` explicitly in the create data and look the file up by exact `filename` (+ prefix) before creating. Caveat: with LOCAL disk storage (no R2 env) the check also looks at `${staticDir}/${name}`, and all tenants share one local dir, so a same-name file from another tenant is still renamed locally; on Vercel with R2 nothing is written locally and the prefix-scoped DB check is the only one. See `integrations/all-integrations.md` §Engine intake body images.
+
 ## Locales / i18n
 
 `src/lib/locales.ts` declares a **platform-wide** 20-locale list (`LOCALE_CODES`) because
