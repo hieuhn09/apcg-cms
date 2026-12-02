@@ -236,6 +236,14 @@ Content-Type: application/json
   `the-brief`, `columns`, `explainers`, `press-room`; `press-room` is also single-home;
   unhyphenated `pressroom` means nothing for asn. Taxonomy source of truth:
   `scripts/lib/asn-taxonomy.ts`.
+- **Daily brief exception (D13, 02-12-26):** the engine may write `the-brief` ONLY for
+  its daily newsletter, when ALL hold: `contentType` is exactly `"daily-brief"`, an
+  explicit `slug` matching `^the-brief-\d{4}-\d{2}-\d{2}$`, and no sub-section
+  (`subSectionSlug`, `subSectionSlugs[]`, `secondarySubSections[]` absent or empty).
+  `engineDraftId`: `content-engine:asn:brief:<slug>`. Any other `the-brief` write
+  (no/other contentType, other slug, `week-ahead` / `weekend-read`), and every write to
+  `columns` / `explainers` / `press-room`, still answers 422. Code:
+  `isEngineDailyBriefException` in `src/lib/constants.ts`.
 - `engineDraftId`: `content-engine:asn:<article.id>`, same convention as gtp/vowasia/aer/agr/amb.
 - `byline` must equal an asn `authors.name` exactly (`Mark Chen`, `Anna Lee`, `Linh Tran`,
   `Ken Mori`, `Grace Ong`, `Ryan Cruz`); no shared "Asianomist Desk" / newsroom byline.

@@ -165,6 +165,48 @@ export function isEngineBlockedPillar(tenantSlug: string | undefined | null, pil
   return (ENGINE_BLOCKED_PILLARS[tenantSlug] ?? []).some((s) => normalizeEngineBlockedSlug(s) === want);
 }
 
+// ── Engine daily-brief exception (asn The Brief, owner decision D13, 02-12-26) ──
+// The content engine publishes ONE daily newsletter per day for Asianomist into
+// the editor-only pillar `the-brief`. The block above stays as it is; this is a
+// NARROW carve-out read by the engine intake only (the hub keeps
+// `isHubBlockedPillar`, unchanged). Every condition must hold:
+//   - tenant + pillar listed below (today only asn / the-brief),
+//   - `contentType` is exactly "daily-brief",
+//   - an explicit `slug` matching ENGINE_DAILY_BRIEF_SLUG_RE (the-brief-YYYY-MM-DD),
+//   - no sub-section at all (`subSectionSlug`, `subSectionSlugs[]`,
+//     `secondarySubSections[]`), so `week-ahead` / `weekend-read` stay editor-only.
+// Anything else (ordinary asn articles, `columns` / `explainers` / `press-room`,
+// other tenants) is still refused with 422 "pillar not writable by engine".
+export const ENGINE_DAILY_BRIEF_PILLARS: Record<string, string[]> = {
+  asn: ["the-brief"],
+};
+
+/** Slug the engine must send for a daily brief in an engine-blocked pillar. */
+export const ENGINE_DAILY_BRIEF_SLUG_RE = /^the-brief-\d{4}-\d{2}-\d{2}$/;
+
+function hasAnySubSection(body: { subSectionSlug?: unknown; subSectionSlugs?: unknown; secondarySubSections?: unknown }): boolean {
+  const present = (x: unknown) => (typeof x === "string" ? x.trim() !== "" : x != null);
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v == null ? [] : [v]);
+  return present(body.subSectionSlug) || list(body.subSectionSlugs).some(present) || list(body.secondarySubSections).some((x) => x != null);
+}
+
+/**
+ * True when an engine intake request may write into an otherwise
+ * engine-blocked pillar because it is the tenant's daily brief (D13). Pure; the
+ * intake calls it only after `isEngineBlockedPillar` returned true.
+ */
+export function isEngineDailyBriefException(
+  tenantSlug: string | undefined | null,
+  body: { pillarSlug?: unknown; contentType?: unknown; slug?: unknown; subSectionSlug?: unknown; subSectionSlugs?: unknown; secondarySubSections?: unknown },
+): boolean {
+  if (!tenantSlug || typeof body.pillarSlug !== "string") return false;
+  const want = normalizeEngineBlockedSlug(body.pillarSlug);
+  if (!(ENGINE_DAILY_BRIEF_PILLARS[tenantSlug] ?? []).some((s) => normalizeEngineBlockedSlug(s) === want)) return false;
+  if (body.contentType !== "daily-brief") return false;
+  if (typeof body.slug !== "string" || !ENGINE_DAILY_BRIEF_SLUG_RE.test(body.slug)) return false;
+  return !hasAnySubSection(body);
+}
+
 // ── Single-home pillars ─────────────────────────────────────────────────────
 // A single-home pillar's articles belong to nothing else: no secondary
 // sections, no sub-section, never added as another article's secondary section,
