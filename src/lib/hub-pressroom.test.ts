@@ -68,7 +68,11 @@ describe("isHubBlockedPillar", () => {
     }
     assert.equal(isHubBlockedPillar("agr", "course-reviews"), true);
     assert.equal(isHubBlockedPillar("vowasia", "real-weddings"), true);
-    assert.equal(isHubBlockedPillar("gtp", "events-awards"), true);
+    // gtp events-awards reopened for the engine 02-12-26 (owner Q1: hub opens with it); press-room hub-writable as single-home primary.
+    assert.equal(isHubBlockedPillar("gtp", "events-awards"), false);
+    assert.equal(isHubBlockedPillar("gtp", "press-room"), false);
+    assert.equal(isEngineBlockedPillar("gtp", "events-awards"), false);
+    assert.equal(isEngineBlockedPillar("gtp", "press-room"), true);
     assert.equal(isHubBlockedPillar("gcv", " Pressroom "), false);
     assert.equal(isHubBlockedPillar("gcv", "travel"), false);
   });
@@ -81,6 +85,9 @@ describe("isHubBlockedPillar", () => {
     assert.equal(isHubBlockedSecondaryPillar("gcv", "pressroom"), true);
     assert.equal(isHubBlockedSecondaryPillar("gcv", "travel"), false);
     assert.equal(isHubBlockedSecondaryPillar(null, "exclusive"), false);
+    // gtp (02-12-26): events-awards is an ordinary secondary section; press-room (single-home) stays refused.
+    assert.equal(isHubBlockedSecondaryPillar("gtp", "events-awards"), false);
+    assert.equal(isHubBlockedSecondaryPillar("gtp", "press-room"), true);
   });
   it("engine gate unchanged: pressroom still engine-blocked; intake still uses isEngineBlockedPillar", () => {
     assert.equal(isEngineBlockedPillar("gcv", "pressroom"), true);

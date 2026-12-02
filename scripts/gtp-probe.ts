@@ -232,15 +232,22 @@ async function main(): Promise<void> {
   try {
     /* ── A: intake gates ───────────────────────────────────────────────── */
     console.log("\n[A] intake gates (G10)");
-    for (const blocked of ["press-room", "events-awards"]) {
+    // Owner decision 02-12-26: only press-room stays engine-blocked for gtp; events-awards is engine-writable.
+    for (const blocked of ["press-room"]) {
       const r = await intake(baseArticle(`blk-${blocked}`, { pillarSlug: blocked }));
       check(`intake ${blocked} -> 422 pillar not writable by engine`, r.status === 422 && r.json.reason === `pillar not writable by engine: ${blocked}`, `${r.status} ${String(r.json.reason)}`);
     }
     const a1 = await intake(baseArticle("a-news", { engineDraftId: `content-engine:gtp:probe-${RUN}-a1` }));
     check("intake news -> 201 pending_review", a1.status === 201 && a1.json.status === "pending_review", `${a1.status} ${String(a1.json.status)}`);
-    for (const blocked of ["press-room", "events-awards"]) {
+    for (const blocked of ["press-room"]) {
       const r = await intake(baseArticle("a-news", { engineDraftId: `content-engine:gtp:probe-${RUN}-a1`, pillarSlug: blocked }));
       check(`refresh of an existing article moved to ${blocked} -> 422`, r.status === 422 && r.json.reason === `pillar not writable by engine: ${blocked}`, `${r.status} ${String(r.json.reason)}`);
+    }
+    const ev = await intake(baseArticle("ev-primary", { pillarSlug: "events-awards" }));
+    check("intake events-awards primary, no sub-section (engine-writable since 02-12-26) -> 201 pending_review", ev.status === 201 && ev.json.status === "pending_review", `${ev.status} ${String(ev.json.reason ?? ev.json.status)}`);
+    if (ev.status === 201) {
+      const d = (await payload.findByID({ collection: "articles" as never, id: ev.json.id as Id, depth: 0, overrideAccess: true })) as unknown as Doc;
+      check("  stored pillar = events-awards, no sub-section", String(relId(d.pillar)) === String(pillar("events-awards")) && (relId(d.subSection) ?? null) === null, `pillar ${String(relId(d.pillar))} subSection ${String(relId(d.subSection) ?? null)}`);
     }
     const unk = await intake(baseArticle("unknown", { pillarSlug: "no-such-pillar" }));
     check("unknown pillar -> 422", unk.status === 422 && String(unk.json.reason).startsWith("unknown pillar"), `${unk.status} ${String(unk.json.reason)}`);
