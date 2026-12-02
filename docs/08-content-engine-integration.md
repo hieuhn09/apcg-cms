@@ -131,15 +131,21 @@ Content-Type: application/json
 | 401 | `{ ok:false, status:"unauthorized" }` | bad/suspended token |
 | 403 | `{ ok:false, status:"forbidden", reason }` | tenant/action not allowed |
 | 422 | `{ ok:false, status:"unprocessable", reason }` | feature disabled / unknown pillar |
-| 422 | `{ ok:false, status:"unprocessable", reason:"pillar not writable by engine: <slug>" }` | the pillar is engine-blocked for this tenant (`ENGINE_BLOCKED_PILLARS`: GCV `exclusive` and `pressroom`, BriefAsia `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost (`gtp`) `press-room` and `events-awards`, VowAsia (`vowasia`) `press-room`, `real-weddings` and `directory`, Asia Economic Review (`aer`) `long-view`, `interviews` and `in-focus`, AsiaGolfReview (`agr`) `course-reviews`, `rankings` and `press-room`, AsiaMaterialsBrief (`amb`) `press-room`, Pressroom / Press Room / Events & Awards articles come only from editors); the check is on the PRIMARY `pillarSlug` only (a gtp `news` primary with `sections:["events-awards"]` is not blocked by it); case/whitespace-insensitive match (the reason prints the normalised slug); applies to create AND refresh |
+| 422 | `{ ok:false, status:"unprocessable", reason:"pillar not writable by engine: <slug>" }` | the pillar is engine-blocked for this tenant (`ENGINE_BLOCKED_PILLARS`: GCV `exclusive` and `pressroom`, BriefAsia `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost (`gtp`) `press-room` (its `events-awards` was blocked too until the owner reopened it for the engine on 02-12-26), VowAsia (`vowasia`) `press-room`, `real-weddings` and `directory`, Asia Economic Review (`aer`) `long-view`, `interviews` and `in-focus`, AsiaGolfReview (`agr`) `course-reviews`, `rankings` and `press-room`, AsiaMaterialsBrief (`amb`) `press-room`, Pressroom / Press Room articles come only from editors); the check is on the PRIMARY `pillarSlug` only (an agr `golf-travel` primary with `sections:["rankings"]` is not blocked by it); case/whitespace-insensitive match (the reason prints the normalised slug); applies to create AND refresh |
 | 422 | `{ ok:false, status:"unprocessable", reason:"pillar rule: \"<slug>\" is a single-home pillar: …" }` | single-home pillar rule (`SINGLE_HOME_PILLARS`, BriefAsia `pressroom`, GCV `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost `gtp` `press-room`, VowAsia `vowasia` `press-room`, AsiaGolfReview `agr` `press-room` and AsiaMaterialsBrief `amb` `press-room`; gtp `events-awards` is not single-home): a Pressroom item may carry no other `sections[]` entry (an entry equal to the primary is ignored; for a single-home primary an unknown slug is refused too), no `subSectionSlug` / `subSectionSlugs[]` / `secondarySubSections`; and no article may list `pressroom` in `sections[]` (case/whitespace-insensitive). Checked before the idempotency lookup, so it applies to create AND refresh; logged as `integration_error`. Terminal: fix the payload, do not retry. `secondaryPillarSlugs` is never checked (ignored by intake) |
 | 5xx | `{ ok:false, status:"error" }` | transient — safe to retry |
 
 ### GlobalTravelPost (`gtp`) notes
 
 - Tenant slug / `publicationId` `gtp`. Engine-writable pillars: `news`, `destinations`,
-  `business-of-travel`, `experiences-luxury`; `press-room` and `events-awards` are
+  `business-of-travel`, `experiences-luxury`, `events-awards`; `press-room` is
   editor-only (422 above). Taxonomy source of truth: `scripts/lib/gtp-taxonomy.ts`.
+  **Owner decision 02-12-26:** `events-awards` (editor-only since launch) is reopened for
+  the engine ("news with substance": outcomes and figures from trade shows and award
+  results). The engine sends it with NO `subSectionSlug`; the sub-sections
+  `industry-calendar` and `gtp-events` stay editor-only by convention (Central does not
+  block sub-sections; the engine taxonomy omits them). Because the hub block derives from
+  the same map, the hub composer may write `events-awards` too. `press-room` stays blocked.
 - **`engineDraftId` convention:** send `content-engine:gtp:<article.id>` (stable per
   engine row, independent of the source URL; the gcv/wad clients already do this). Without
   it Central dedups on `sourceProvenance.url` only, and an article with no source URL has

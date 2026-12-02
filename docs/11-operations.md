@@ -164,6 +164,11 @@ and status.
 - **GTP rollout (owner-run; GlobalTravelPost, tenant `gtp`):** the rules ship in code
   (`gtp` in `SINGLE_HOME_PILLARS` (`press-room`) and `ENGINE_BLOCKED_PILLARS`
   (`press-room`, `events-awards`)) and are inert until the tenant exists. No migration.
+  **Update 02-12-26 (owner decision):** `ENGINE_BLOCKED_PILLARS.gtp` is now `["press-room"]`;
+  `events-awards` is engine-writable (sent with no sub-section) and hub-writable. Code
+  constant only, no migration, no data change; rollback = revert the PR and redeploy (first
+  move any engine-created gtp `events-awards` article out of `approved` in content-engine,
+  else its next publish gets 422).
   Steps: (1) merge + deploy; (2) create the tenant in /admin (`docs/07-website-management.md`,
   `autoPublishEngineDrafts` off, frontend URL empty); (3) print the DB **hostname** (no
   port) AND the database name with

@@ -45,6 +45,12 @@ export type FeatureKey = (typeof FEATURE_KEYS)[number];
 // engine block checks the PRIMARY pillar only; `events-awards` is NOT
 // single-home, so it keeps sub-sections, secondary sections and a REQUIRED
 // author. The four other gtp pillars stay engine-writable.
+// Owner decision 02-12-26: `events-awards` is reopened for the engine ("news
+// with substance": outcomes and figures from trade shows and award results;
+// the engine sends it with NO sub-section). Only `press-room` stays
+// engine-blocked, so all five other gtp pillars are engine-writable. Because
+// the hub block derives from this map, the hub composer may write
+// `events-awards` too (owner answer Q1, 02-12-26).
 //
 // VowAsia (tenant `vowasia`, vowasia launch P1, owner decision 13-10-26):
 // `press-room` (hyphenated slug, like gtp; single-home too, see below) is
@@ -95,7 +101,7 @@ export const ENGINE_BLOCKED_PILLARS: Record<string, string[]> = {
   abb: ["pressroom"],
   gcv: ["exclusive", "pressroom"],
   "brief-asia": ["pressroom"],
-  gtp: ["press-room", "events-awards"],
+  gtp: ["press-room"],
   vowasia: ["press-room", "real-weddings", "directory"],
   wad: ["pressroom"],
   dtw: ["pressroom"],
@@ -178,7 +184,7 @@ export function isEngineBlockedPillar(tenantSlug: string | undefined | null, pil
 // protected from rename / tenant move / in-use delete by the Pillars guards.
 // GTP `press-room` (hyphenated, exact slug; gtp-launch P1) is single-home with
 // an optional author, like the Pressroom pillars; GTP `events-awards` is NOT
-// (it is only engine-blocked, above).
+// (it was only engine-blocked, above; since 02-12-26 it is not blocked at all).
 // VowAsia `press-room` (vowasia launch P1, owner decision 13-10-26: "pressroom
 // is a pillar and has no secondary pillar") is single-home with an optional
 // author, exactly like GTP `press-room`.
