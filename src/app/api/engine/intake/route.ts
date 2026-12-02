@@ -40,7 +40,7 @@ import { getPayload } from "payload";
 import config from "@payload-config";
 import { authenticateEngine } from "@/lib/engine-auth";
 import { scopedCreate, scopedUpdate, scopedFind } from "@/lib/scoped";
-import { toContentTypeValue, isEngineBlockedPillar, normalizeEngineBlockedSlug } from "@/lib/constants";
+import { toContentTypeValue, isEngineBlockedPillar, isEngineDailyBriefException, normalizeEngineBlockedSlug } from "@/lib/constants";
 import { featureEnabled } from "@/lib/tenant";
 import { markdownToLexical } from "@/lib/markdown";
 import { logActivity } from "@/lib/activity";
@@ -178,7 +178,9 @@ export async function POST(request: Request): Promise<Response> {
   // BriefAsia's `Articles.exclusive` disclosure boolean.
   // The compare is case/whitespace-insensitive (` PRESSROOM ` is blocked too);
   // the reason prints the normalised slug.
-  if (isEngineBlockedPillar(tenant.slug as string | undefined, pillarSlugStr)) {
+  // Single carve-out: the tenant's engine daily brief (asn `the-brief`, D13,
+  // see `isEngineDailyBriefException`); every other blocked write stays 422.
+  if (isEngineBlockedPillar(tenant.slug as string | undefined, pillarSlugStr) && !isEngineDailyBriefException(tenant.slug as string | undefined, body)) {
     const blockedReason = `pillar not writable by engine: ${normalizeEngineBlockedSlug(pillarSlugStr)}`;
     await logActivity({ payload, eventType: "integration_error", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, detail: { reason: blockedReason } });
     return json({ ok: false, status: "unprocessable", reason: blockedReason }, 422);
