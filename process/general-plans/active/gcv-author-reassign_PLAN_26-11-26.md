@@ -1,6 +1,6 @@
 # GCV author reassign and prune — PLAN (26-11-26)
 
-Status: 🔨 CODE DONE 26-11-26 on branch `claude/gcv-author-reassign` (step 1; unit tests, typecheck, lint green; no DB run). Steps 2-3 (owner runs) pending.
+Status: ✅ DONE 03-12-26 — owner ran steps 2-3 on production Central (Neon `neondb`). GCV authors 68 → 12.
 Approved: owner chose option 2a + merge of trailing-space names, 26-11-26
 Scope: tenant `gcv` only. Owner-run script against production Central (Neon `neondb`). No schema change, no CMS/hub code change.
 
@@ -65,6 +65,15 @@ article from Payload admin reverts its author to the old name.
   migrations); `updated_at` and `version` are not touched.
 - Prune `--include-profiles` IS honoured on `--apply`: it is recorded in the plan file
   (`includeProfiles`) and read back; the flag itself is refused on the apply command line.
+
+## Owner run (03-12-26)
+
+- Fresh reassign dry run: sync 613, reassign 66 / 66, merge 6 / 6 (3 more `Valerie Nguyen ` articles since 26-11), rename 1, total 758.
+- Applied plan `reassign-authors.plan-2026-12-03T03-34-02-335Z.json` (758 rows); re-run dry run `total 0`.
+  Pool after: Isabelle Renard 79, Noor Haddad 89, Marisol Vega 110, Hugo Bellamy 154, Priya Sundaram 163, Sofia Marchetti 163, Camille Dubois 221.
+- Prune `--tenant=gcv --include-profiles` deleted 56 (43 legacy + 12 old names + `Valerie Nguyen ` twin; the plan's "55" was an arithmetic slip, 68 − 12 = 56).
+  Backups on the owner's Mac: `migration-data/reassign-authors.backup-*.json`, `migration-data/prune-authors.backup-2026-12-03T03-38-57-891Z.json`.
+- Side effect seen: deleted names were still referenced by non-latest `_articles_v` revisions (FK ON DELETE SET NULL), so those old revisions now show no author.
 
 ## Out of scope / known side effects
 
