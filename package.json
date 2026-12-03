@@ -35,6 +35,8 @@
     "audit:add-abb-taxonomy": "tsx scripts/audit/add-abb-taxonomy.ts",
     "audit:prune-authors": "tsx scripts/audit/prune-unused-authors.ts",
     "test:prune-authors": "tsx --test scripts/lib/prune-authors.test.ts",
+    "audit:reassign-authors": "tsx scripts/audit/reassign-gcv-authors.ts",
+    "test:reassign-authors": "tsx --test scripts/lib/reassign-authors.test.ts",
     "probe:gtp": "tsx scripts/gtp-probe.ts",
     "probe:hero-replace": "tsx scripts/hero-replace-probe.ts",
     "probe:body-images": "tsx scripts/body-images-probe.ts",
