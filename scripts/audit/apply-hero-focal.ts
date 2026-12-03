@@ -116,6 +116,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`${TAG} failed: ${err instanceof Error ? err.name : "unknown"}`);
+  console.error(`${TAG} failed: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
   process.exit(1);
 });

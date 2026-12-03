@@ -212,7 +212,7 @@ export async function runFocalRows(rows: FocalRow[], deps: RunDeps, opts: RunOpt
         out.push({ row, outcome: "would-update", articleCmsId: String(article.id), mediaId: String(heroId), before });
       }
     } catch (err) {
-      out.push({ row, outcome: "error", detail: err instanceof Error ? err.name : "unknown" });
+      out.push({ row, outcome: "error", detail: err instanceof Error ? `${err.name}: ${err.message}` : String(err) });
     }
   }
   return out;
