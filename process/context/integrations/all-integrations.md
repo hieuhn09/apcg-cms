@@ -154,6 +154,9 @@ this repo and can change freely with normal review.
 
 ### Engine intake body images (2026-12-01, content-engine wad multi-image P1, branch `claude/wad-body-images-p1`, draft PR #81, NOT merged, NOT VERIFIED)
 
+**Placement rule (07-12-26, owner).** Every image received (max 7) is used, minus fetch/validation/budget drops; nothing is "trimmed" any more. With M plain root paragraphs, up to 0 (M <= 2), 1 (3-4), 2 (5-6) or M-1 (M >= 7, i.e. long bodies get every image, at most one per gap between paragraphs) images go inline, evenly spread and never next to an existing upload; all other successful images are appended, in array order, as a consecutive gallery after the last root child. Node ids stay keyed by input index, so a refresh with the same inputs writes an identical body. Response shape unchanged.
+
+
 Optional `bodyImages: [{url, credit, alt}]` (max 7) on `POST /api/engine/intake` places images inside an article body. Code: `src/lib/intake-body-images.ts` (parse, constants, filename), `intake-body-images-place.ts` (placement), `intake-body-images-core.ts` (gate, fetch, Media create/reuse, deadline; never throws), `engine-body-images-switch.ts` (env reader), `engine-hero-upload.ts` (shared strict fetch `fetchStrictImage`, also used by the hero path), wiring in `src/app/api/engine/intake/route.ts` (`maxDuration = 60`).
 
 - **Gate:** tenant must be in `ENGINE_BODY_IMAGES_TENANTS` (default OFF; with the switch off, a request with or without the field is stored, answered and logged identically, no `detail.bodyImages`). `ENGINE_BODY_IMAGES_URL_HOSTS` is ONE exact-host list shared by every enabled tenant; an empty list fails closed (every image `invalid_url`) and logs one `[body-images] ... URL_HOSTS is empty` warning without any URL.
