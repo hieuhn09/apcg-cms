@@ -12,7 +12,7 @@ const kids = (b: unknown) => (b as { root: { children: Array<Record<string, unkn
 
 const types = (b: unknown) => kids(b).map((n) => (n.type === "upload" ? `U${n.value}` : "p")).join(" ");
 
-describe("placeBodyImages (07-12-26 rule: inline floor((M-1)/2), rest in a tail gallery)", () => {
+describe("placeBodyImages (07-12-26 rule: inline 0/1/2 for M<=6, M-1 for M>=7, rest in a tail gallery)", () => {
   const expected: Record<number, string> = {
     0: "U100 U101 U102 U103 U104",
     1: "p U100 U101 U102 U103 U104",
@@ -21,10 +21,10 @@ describe("placeBodyImages (07-12-26 rule: inline floor((M-1)/2), rest in a tail 
     4: "p p U100 p p U101 U102 U103 U104",
     5: "p p U100 p U101 p p U102 U103 U104",
     6: "p p U100 p p U101 p p U102 U103 U104",
-    7: "p p U100 p p U101 p U102 p p U103 U104",
+    7: "p U100 p U101 p p U102 p U103 p U104 p",
   };
   for (const m of [0, 1, 2, 3, 4, 5, 6, 7]) {
-    it(`should use all 5 images, ${Math.max(0, Math.floor((m - 1) / 2))} inline + rest at the end, input unmutated (M=${m})`, () => {
+    it(`should use all 5 images, ${inlineImageCount(m)} inline + rest at the end, input unmutated (M=${m})`, () => {
       const body = root(Array.from({ length: m }, (_, i) => p(`p${i}`)));
       const snap = JSON.stringify(body);
       const ids = [100, 101, 102, 103, 104];
@@ -37,9 +37,17 @@ describe("placeBodyImages (07-12-26 rule: inline floor((M-1)/2), rest in a tail 
     });
   }
   it("inline count table and slots cap", () => {
-    assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map(inlineImageCount), [0, 0, 0, 1, 1, 2, 2, 3, 3]);
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map(inlineImageCount), [0, 0, 0, 1, 1, 2, 2, 6, 7]);
     assert.equal(bodyImageSlots(root([]), 9), 7);
     assert.equal(bodyImageSlots(null, 3), 0);
+  });
+  it("long bodies spread every image evenly (M>=7), tail only when images exceed the cap", () => {
+    const body = (m: number) => root(Array.from({ length: m }, (_, i) => p(`p${i}`)));
+    const ids = (n: number) => Array.from({ length: n }, (_, i) => 100 + i);
+    assert.equal(types(placeBodyImages(body(7), ids(2)).body), "p p U100 p p p U101 p p");
+    assert.equal(types(placeBodyImages(body(8), ids(7)).body), "p U100 p U101 p U102 p U103 p U104 p U105 p U106 p");
+    assert.equal(types(placeBodyImages(body(6), ids(5)).body), "p p U100 p p U101 p p U102 U103 U104");
+    assert.equal(types(placeBodyImages(body(3), ids(1)).body), "p p U100 p");
   });
   it("partial set: inline from successes first, tail the rest, ids keyed by input index", () => {
     const out = placeBodyImages(root([p("a"), p("b"), p("c"), p("d"), p("e")]), [10, 30, 40], [0, 2, 3]);
@@ -74,7 +82,7 @@ describe("placeBodyImages (07-12-26 rule: inline floor((M-1)/2), rest in a tail 
     assert.equal(types(placeBodyImages(root([p("a"), up]), [1]).body), "p U9 U1");
   });
   it("positions are distinct and inside [1, M-1]", () => {
-    for (let m = 2; m <= 30; m++) for (let k = 1; k <= Math.floor(m / 2); k++) {
+    for (let m = 2; m <= 30; m++) for (let k = 1; k <= m - 1; k++) {
       const ps = placementPositions(m, k);
       assert.equal(ps.length, k);
       assert.equal(new Set(ps).size, k);

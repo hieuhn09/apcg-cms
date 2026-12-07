@@ -135,6 +135,13 @@ describe("runBodyImages happy path, reuse, k, concurrency", () => {
     const r2 = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [1, 2, 3, 4, 5, 6, 7].map((n) => img(n)), deps: d2, env: ENV });
     assert.equal(JSON.stringify(r2.body), JSON.stringify(r.body), "same inputs ⇒ identical body");
   });
+  it("should spread all 7 images inline for a long body (M=8), no tail", async () => {
+    const { deps } = fakeDeps();
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(8), images: [1, 2, 3, 4, 5, 6, 7].map((n) => img(n)), deps, env: ENV });
+    assert.equal(r.summary?.placed, 7);
+    const c = (r.body as { root: { children: Array<Record<string, unknown>> } }).root.children;
+    assert.deepEqual(c.map((n) => n.type === "upload" ? "U" : "p").join(""), "pUpUpUpUpUpUpUp");
+  });
   it("partial failure: inline from successes first, tail the rest, ids keyed by input index", async () => {
     const fail = new Set([img(2).url, img(5).url]);
     const { deps } = fakeDeps({ fail });

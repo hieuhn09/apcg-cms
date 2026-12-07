@@ -5,8 +5,9 @@
  * only there). A "plain paragraph" is a `paragraph` node carrying some text.
  *
  * Rule (owner, 07-12-26): EVERY image received (max 7, minus fetch/validation/budget drops)
- * is used. With M plain paragraphs and S successful images, I = min(S, max(0, floor((M-1)/2)))
- * images go inline (M <= 2 -> 0, M 3-4 -> 1, M 5-6 -> 2, M 7-8 -> 3 ...): inline image i
+ * is used. With M plain paragraphs and S successful images, I = min(S, inlineImageCount(M))
+ * images go inline (M <= 2 -> 0, M 3-4 -> 1, M 5-6 -> 2, M >= 7 -> M - 1, i.e. long bodies
+ * spread every image evenly, at most one per gap between paragraphs): inline image i
  * (1..I) goes right AFTER plain paragraph round(i * M / (I + 1)) (clamped, bumped so indexes
  * never repeat), never before the first paragraph and never next to an existing upload.
  * All other images (array order, including an inline one skipped because of an adjacent
@@ -59,9 +60,11 @@ export function bodyImageSlots(lex: unknown, n: number): number {
   return rootChildren(lex) ? Math.max(0, Math.min(n, BODY_IMAGES_MAX)) : 0;
 }
 
-/** Inline image count for M plain paragraphs: floor((M - 1) / 2), never negative. */
+/** Inline image cap for M plain paragraphs: M <= 2 -> 0, 3-4 -> 1, 5-6 -> 2, M >= 7 -> M - 1. */
 export function inlineImageCount(m: number): number {
-  return Math.max(0, Math.floor((m - 1) / 2));
+  if (m <= 2) return 0;
+  if (m <= 6) return Math.floor((m - 1) / 2);
+  return m - 1;
 }
 
 /** 1-based plain-paragraph positions after which images 1..k go. */
