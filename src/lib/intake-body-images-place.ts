@@ -2,15 +2,23 @@
  * Pure placement of body images into a Lexical root (wad-multi-image P1, D-P1-6/D-P1-11).
  *
  * Only DIRECT children of the root are considered (the converter accepts `upload` nodes
- * only there). A "plain paragraph" is a `paragraph` node carrying some text. With M plain
- * paragraphs and N images, k = min(N, floor(M / 2)); image i (1..k) goes right AFTER plain
- * paragraph round(i * M / (k + 1)) (clamped to [1, M], bumped so indexes never repeat), so
- * no image precedes the first paragraph, two images are never adjacent and there is at most
- * one image per two paragraphs. The input is never mutated; node ids are deterministic so a
- * refresh with the same inputs writes an identical body.
+ * only there). A "plain paragraph" is a `paragraph` node carrying some text.
+ *
+ * Rule (owner, 07-12-26): EVERY image received (max 7, minus fetch/validation/budget drops)
+ * is used. With M plain paragraphs and S successful images, I = min(S, max(0, floor((M-1)/2)))
+ * images go inline (M <= 2 -> 0, M 3-4 -> 1, M 5-6 -> 2, M 7-8 -> 3 ...): inline image i
+ * (1..I) goes right AFTER plain paragraph round(i * M / (I + 1)) (clamped, bumped so indexes
+ * never repeat), never before the first paragraph and never next to an existing upload.
+ * All other images (array order, including an inline one skipped because of an adjacent
+ * upload) are appended consecutively after the last root child: a tail gallery.
+ * The input is never mutated; node ids are deterministic (keyed by input index) so a refresh
+ * with the same inputs writes an identical body.
  */
 
 type Node = Record<string, unknown>;
+
+/** Intake schema cap on bodyImages (kept here as a defensive guard). */
+const BODY_IMAGES_MAX = 7;
 
 const isNode = (v: unknown): v is Node => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -46,9 +54,14 @@ export function countPlainParagraphs(lex: unknown): number {
   return (rootChildren(lex) ?? []).filter(isPlainParagraph).length;
 }
 
-/** How many images can be placed: k = min(N, floor(M / 2)). */
+/** How many images to fetch: all N (max 7) when the body is a Lexical root, else 0. */
 export function bodyImageSlots(lex: unknown, n: number): number {
-  return Math.max(0, Math.min(n, Math.floor(countPlainParagraphs(lex) / 2)));
+  return rootChildren(lex) ? Math.max(0, Math.min(n, BODY_IMAGES_MAX)) : 0;
+}
+
+/** Inline image count for M plain paragraphs: floor((M - 1) / 2), never negative. */
+export function inlineImageCount(m: number): number {
+  return Math.max(0, Math.floor((m - 1) / 2));
 }
 
 /** 1-based plain-paragraph positions after which images 1..k go. */
@@ -79,25 +92,27 @@ export function placeBodyImages(lex: unknown, mediaIds: ReadonlyArray<number | s
   const kids = rootChildren(lex);
   if (!kids || mediaIds.length === 0) return { body: lex, placed: 0 };
   const m = kids.filter(isPlainParagraph).length;
-  const k = Math.min(mediaIds.length, Math.floor(m / 2));
-  if (k === 0) return { body: lex, placed: 0 };
+  const inline = Math.min(mediaIds.length, inlineImageCount(m));
   const after = new Map<number, number>(); // plain-paragraph ordinal -> image index
-  placementPositions(m, k).forEach((p, i) => after.set(p, i));
+  placementPositions(m, inline).forEach((p, i) => after.set(p, i));
+  const node = (i: number) => bodyImageUploadNode(nodeKeys?.[i] ?? i, mediaIds[i]!);
 
   const next: unknown[] = [];
+  const used = new Set<number>();
   let ordinal = 0;
-  let placed = 0;
-  kids.forEach((node, idx) => {
-    next.push(node);
-    if (!isPlainParagraph(node)) return;
+  kids.forEach((n, idx) => {
+    next.push(n);
+    if (!isPlainParagraph(n)) return;
     ordinal++;
     const i = after.get(ordinal);
     if (i === undefined) return;
     const following = kids[idx + 1];
-    // Never adjacent to an upload already in the body.
+    // Never adjacent to an upload already in the body (that image goes to the tail instead).
     if (isNode(following) && following.type === "upload") return;
-    next.push(bodyImageUploadNode(nodeKeys?.[i] ?? i, mediaIds[i]!));
-    placed++;
+    next.push(node(i));
+    used.add(i);
   });
-  return placed ? { body: withRootChildren(lex, next), placed } : { body: lex, placed: 0 };
+  // Tail gallery: every image not placed inline, array order, after the last root child.
+  for (let i = 0; i < mediaIds.length; i++) if (!used.has(i)) next.push(node(i));
+  return { body: withRootChildren(lex, next), placed: mediaIds.length };
 }

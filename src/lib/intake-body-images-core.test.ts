@@ -69,12 +69,21 @@ describe("runBodyImages gate (byte-identical off path)", () => {
       assert.equal(calls.find + calls.upload + calls.update, 0);
     }
   });
-  it("k = 0 (too few paragraphs) ⇒ no lookup, no fetch, all trimmed", async () => {
+  it("non-Lexical body ⇒ no lookup, no fetch, all trimmed", async () => {
     const { deps, calls } = fakeDeps();
-    const r = await runBodyImages({ tenantSlug: "wad", body: body(1), images: [img(1), img(2)], deps, env: ENV });
+    const r = await runBodyImages({ tenantSlug: "wad", body: { root: {} }, images: [img(1), img(2)], deps, env: ENV });
     assert.equal(calls.find + calls.upload, 0);
     assert.equal(r.summary?.slots, 0);
     assert.deepEqual(r.summary?.dropped.map((d) => d.code), ["trimmed", "trimmed"]);
+  });
+  it("too few paragraphs (M=1) ⇒ every image still fetched and placed at the end", async () => {
+    const { deps } = fakeDeps();
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(1), images: [img(1), img(2)], deps, env: ENV });
+    assert.equal(r.summary?.slots, 2);
+    assert.equal(r.summary?.placed, 2);
+    assert.equal(r.summary?.dropped.length, 0);
+    const c = (r.body as { root: { children: Array<Record<string, unknown>> } }).root.children;
+    assert.deepEqual(c.map((n) => n.type), ["paragraph", "upload", "upload"]);
   });
 });
 
@@ -110,14 +119,31 @@ describe("runBodyImages happy path, reuse, k, concurrency", () => {
     assert.equal(r.summary?.renamed, 1);
     assert.deepEqual(uploads(r.body), [500]);
   });
-  it("should never create more than k Media with 3 parallel downloads and keep array order", async () => {
+  it("should fetch all 7 images with ≤ 3 in flight, 1 inline + 6 tail, nothing trimmed, idempotent", async () => {
     const { deps, calls } = fakeDeps({ delay: 5 });
     const r = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [1, 2, 3, 4, 5, 6, 7].map((n) => img(n)), deps, env: ENV });
-    assert.equal(r.summary?.slots, 2);
-    assert.equal(calls.upload, 2, "only k started");
-    assert.ok(calls.maxInFlight <= 2);
-    assert.deepEqual(uploads(r.body), [500, 501]);
-    assert.equal(r.summary?.dropped.filter((d) => d.code === "trimmed").length, 5);
+    assert.equal(r.summary?.slots, 7);
+    assert.equal(calls.upload, 7);
+    assert.ok(calls.maxInFlight <= 3);
+    assert.equal(r.summary?.placed, 7);
+    assert.equal(r.summary?.dropped.length, 0);
+    const c = (r.body as { root: { children: Array<Record<string, unknown>> } }).root.children;
+    assert.deepEqual(c.map((n) => n.type === "upload" ? "U" : "p").join(""), "ppUppUUUUUU");
+    const ids = c.filter((n) => n.type === "upload").map((n) => n.id);
+    assert.deepEqual(ids, [0, 1, 2, 3, 4, 5, 6].map(bodyImageNodeId));
+    const { deps: d2 } = fakeDeps({ delay: 5 });
+    const r2 = await runBodyImages({ tenantSlug: "wad", body: body(4), images: [1, 2, 3, 4, 5, 6, 7].map((n) => img(n)), deps: d2, env: ENV });
+    assert.equal(JSON.stringify(r2.body), JSON.stringify(r.body), "same inputs ⇒ identical body");
+  });
+  it("partial failure: inline from successes first, tail the rest, ids keyed by input index", async () => {
+    const fail = new Set([img(2).url, img(5).url]);
+    const { deps } = fakeDeps({ fail });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(5), images: [1, 2, 3, 4, 5].map((n) => img(n)), deps, env: ENV });
+    assert.equal(r.summary?.placed, 3);
+    assert.deepEqual(r.summary?.dropped.map((d) => [d.index, d.code]), [[1, "fetch_failed"], [4, "fetch_failed"]]);
+    const c = (r.body as { root: { children: Array<Record<string, unknown>> } }).root.children;
+    assert.deepEqual(c.map((n) => n.type === "upload" ? "U" : "p").join(""), "ppUpUppU");
+    assert.deepEqual(c.filter((n) => n.type === "upload").map((n) => n.id), [0, 2, 3].map(bodyImageNodeId));
   });
   it("failed images free their slot for the next one; never more than 3 in flight", async () => {
     const fail = new Set([img(1).url, img(2).url]);

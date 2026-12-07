@@ -70,6 +70,9 @@ Content-Type: application/json
 
 ### Body images (`bodyImages`)
 
+**Placement rule (07-12-26, owner).** Every image received (max 7) is used, minus fetch/validation/budget drops; nothing is "trimmed" any more. With M plain root paragraphs, floor((M-1)/2) images go inline (M <= 2: 0; 3-4: 1; 5-6: 2; 7-8: 3), evenly spread and never next to an existing upload; all other successful images are appended, in array order, as a consecutive gallery after the last root child. Node ids stay keyed by input index, so a refresh with the same inputs writes an identical body. Response shape unchanged.
+
+
 ```json
 "bodyImages": [
   { "url": "https://<engine-storage-host>/…/1.jpg", "credit": "Photo by Jane Doe / Source", "alt": "Neutral description" }

@@ -9,7 +9,7 @@
  *   non-empty (fail-closed here, because validateHeroFetchUrl lets any host through when
  *   its list is empty).
  *
- * Per image (array order, ≤ 3 in flight, never more than k Media): reuse an existing
+ * Per image (array order, ≤ 3 in flight, k = every image received, max 7; since 07-12-26 none is trimmed: extra images go to the tail gallery, see intake-body-images-place.ts): reuse an existing
  * `bodyimg-<sha256>.<ext>` Media of the tenant (no fetch; only an EMPTY alt/credit is
  * filled, a non-empty value edited in /admin is kept), else validate the URL (https, no
  * userinfo, no explicit port other than 443, exact host list, no internal/private host),
@@ -163,7 +163,7 @@ async function runBodyImagesInner(a: RunBodyImagesArgs, hosts: string[], env: En
     const ids: Id[] = [];
     const keys: number[] = [];
     for (let index = 0; index < outcomes.length; index++) {
-      const o = outcomes[index]; // holes = never started (k reached): trimmed
+      const o = outcomes[index]; // holes = never started (body not a Lexical root): trimmed
       if (!o) {
         summary.dropped.push({ index, code: "trimmed" });
         continue;
