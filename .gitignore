@@ -41,3 +41,4 @@ src/payload-types.ts
 
 # gtp-launch P4: migration tool run artifacts (slug maps, snapshots, PII exports). Never commit.
 /scripts/migrate/out/
+/scripts/audit/out/
