@@ -154,3 +154,42 @@ export function revalidateHooks(tags: readonly string[]): {
 
   return { afterChange, afterDelete };
 }
+
+/** A workflow status as a claim, or undefined (absent claim) when not a string. */
+function statusClaim(doc: unknown): string | undefined {
+  const s = (doc as { workflowStatus?: unknown } | null | undefined)?.workflowStatus;
+  return typeof s === "string" ? s : undefined;
+}
+
+/**
+ * Articles variant of `revalidateHooks` (brief-asia-web plan article-isr-long-ttl_09-12-26,
+ * owner decision D4a). Same body `{tags, collection, slug}` plus two OPTIONAL claims:
+ * `workflowStatus` (from `doc`) and `previousWorkflowStatus` (from `previousDoc`). A reader
+ * treats `previousWorkflowStatus === "published" && workflowStatus !== "published"` as a
+ * takedown. Additive: readers that ignore unknown claims are unaffected. A draft save while
+ * live leaves the main row frozen, so both claims are equal (no takedown); create has no
+ * `previousDoc`, so the previous claim is absent. Delete keeps the generic `deleted` body.
+ */
+export function revalidateArticleHooks(tags: readonly string[]): {
+  afterChange: CollectionAfterChangeHook;
+  afterDelete: CollectionAfterDeleteHook;
+} {
+  const { afterDelete } = revalidateHooks(tags);
+  const afterChange: CollectionAfterChangeHook = async ({
+    doc,
+    previousDoc,
+    req: { payload, context },
+  }) => {
+    if (revalidationDisabled(context)) return doc;
+    const tenant = await findTenantById(payload, toId(doc.tenant) as number | string);
+    await postRevalidate(payload, tenant, {
+      tags,
+      collection: doc.collection ?? undefined,
+      slug: (doc as { slug?: string }).slug,
+      workflowStatus: statusClaim(doc),
+      previousWorkflowStatus: statusClaim(previousDoc),
+    });
+    return doc;
+  };
+  return { afterChange, afterDelete };
+}
