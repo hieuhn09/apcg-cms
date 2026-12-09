@@ -40,14 +40,19 @@ import { getPayload } from "payload";
 import config from "@payload-config";
 import { authenticateEngine } from "@/lib/engine-auth";
 import { scopedCreate, scopedUpdate, scopedFind } from "@/lib/scoped";
-import { toContentTypeValue, isEngineBlockedPillar, normalizeEngineBlockedSlug } from "@/lib/constants";
+import { toContentTypeValue, isEngineBlockedPillar, isEngineDailyBriefException, normalizeEngineBlockedSlug } from "@/lib/constants";
 import { featureEnabled } from "@/lib/tenant";
 import { markdownToLexical } from "@/lib/markdown";
 import { logActivity } from "@/lib/activity";
 import { json, slugify, isNonEmptyString } from "@/lib/http";
 import { checkIntakeSingleHome, isSingleHomeRuleError, humanErrorMessage } from "@/lib/single-home-pillars";
-import { parseImageCaption } from "@/lib/intake-hero-caption";
+import { parseImageCaption, parseIntakeHeroFocal } from "@/lib/intake-hero-caption";
 import { uploadHeroLenient } from "@/lib/engine-hero-upload";
+import { parseIntakeBodyImages, type IntakeBodyImage } from "@/lib/intake-body-images";
+import { applyIntakeBodyImages, bodyImagesResponse, type BodyImagesSummary } from "@/lib/intake-body-images-core";
+
+// Same ceiling as the engine hero route; the body-image step stays under a 12 s budget.
+export const maxDuration = 60;
 
 const WORDS_PER_MINUTE = 220;
 const DEFAULT_READ_MIN = 5;
@@ -73,6 +78,10 @@ interface IntakeBody {
   imageCredit?: unknown;
   /** Optional hero caption, create-only, default locale (see intake-hero-caption.ts). */
   imageCaption?: unknown;
+  /** Optional hero focal point `{x, y}` (0-100 ints), create-only; invalid ⇒ ignored. */
+  heroFocal?: unknown;
+  /** Optional body images `[{url, credit, alt}]` (≤ 7), per-tenant switch; see intake-body-images-core.ts. */
+  bodyImages?: unknown;
   byline?: unknown;
   contentType?: unknown;
   slug?: unknown;
@@ -151,6 +160,8 @@ export async function POST(request: Request): Promise<Response> {
   const heroImageUrl = isNonEmptyString(body.heroImageUrl) ? body.heroImageUrl : null;
   const imageCredit = isNonEmptyString(body.imageCredit) ? body.imageCredit.trim() : null;
   const imageCaption = parseImageCaption(body.imageCaption);
+  const heroFocal = parseIntakeHeroFocal(body.heroFocal);
+  const bodyImages = parseIntakeBodyImages(body.bodyImages);
   const provenance = body.sourceProvenance ?? {};
   const sourceUrl = isNonEmptyString(provenance.url) ? provenance.url : null;
   const sourceName = isNonEmptyString(provenance.name) ? provenance.name : null;
@@ -167,7 +178,9 @@ export async function POST(request: Request): Promise<Response> {
   // BriefAsia's `Articles.exclusive` disclosure boolean.
   // The compare is case/whitespace-insensitive (` PRESSROOM ` is blocked too);
   // the reason prints the normalised slug.
-  if (isEngineBlockedPillar(tenant.slug as string | undefined, pillarSlugStr)) {
+  // Single carve-out: the tenant's engine daily brief (asn `the-brief`, D13,
+  // see `isEngineDailyBriefException`); every other blocked write stays 422.
+  if (isEngineBlockedPillar(tenant.slug as string | undefined, pillarSlugStr) && !isEngineDailyBriefException(tenant.slug as string | undefined, body)) {
     const blockedReason = `pillar not writable by engine: ${normalizeEngineBlockedSlug(pillarSlugStr)}`;
     await logActivity({ payload, eventType: "integration_error", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, detail: { reason: blockedReason } });
     return json({ ok: false, status: "unprocessable", reason: blockedReason }, 422);
@@ -197,7 +210,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (existing) {
-      return await refreshExisting({ payload, tenant, engine, existing, titleStr, dek, bodyMarkdownStr, takeaways, sourceUrl, sourceName, expectedVersion });
+      return await refreshExisting({ payload, tenant, engine, existing, titleStr, dek, bodyMarkdownStr, takeaways, sourceUrl, sourceName, expectedVersion, bodyImages });
     }
 
     // 5. CREATE path — resolve taxonomy scoped to tenant.
@@ -222,9 +235,12 @@ export async function POST(request: Request): Promise<Response> {
 
     let heroImageId: number | string | undefined;
     // Never fall back to the source publication's name as a photo credit (GCV audit item 1).
-    if (heroImageUrl) heroImageId = await uploadHeroLenient(payload, tenant.id, heroImageUrl, titleStr, slug, imageCredit, imageCaption);
+    if (heroImageUrl) heroImageId = await uploadHeroLenient(payload, tenant.id, heroImageUrl, titleStr, slug, imageCredit, imageCaption, heroFocal ? { focal: heroFocal } : {});
 
-    const lexicalBody = await markdownToLexical(payload, bodyMarkdownStr);
+    const lexicalBody0 = await markdownToLexical(payload, bodyMarkdownStr);
+    // Optional body images (OFF unless the tenant is switched on; never throws).
+    const bodyImagesStep = await applyIntakeBodyImages({ payload, tenantId: tenant.id, tenantSlug: String(tenant.slug ?? ""), body: lexicalBody0, images: bodyImages });
+    const lexicalBody = bodyImagesStep.body as typeof lexicalBody0;
 
     // Per-tenant publish authority. Default OFF (the brief's "human owns
     // publish"); tenants migrating off a source site that auto-published keep
@@ -270,11 +286,12 @@ export async function POST(request: Request): Promise<Response> {
     });
 
     const id = (created as { id: number | string }).id;
-    await logActivity({ payload, eventType: "engine_write_accepted", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, targetCollection: "articles", targetId: id, toStatus: landedStatus });
+    await logActivity({ payload, eventType: "engine_write_accepted", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, targetCollection: "articles", targetId: id, toStatus: landedStatus, ...(bodyImagesStep.summary ? { detail: { bodyImages: bodyImagesStep.summary } } : {}) });
     // `id` duplicates `articleId`: the live engine clients read `id` (or
     // `doc.id`) off the response to store cmsPostId. Dropping it would silently
     // break the engine's article↔CMS link on cutover.
-    return json({ ok: true, id, articleId: id, status: landedStatus, engineDraftId }, 201);
+    // `bodyImages` (counts + reason codes, no URL) only when the step ran: off ⇒ byte-identical.
+    return json({ ok: true, id, articleId: id, status: landedStatus, engineDraftId, ...(bodyImagesStep.summary ? { bodyImages: bodyImagesResponse(bodyImagesStep.summary) } : {}) }, 201);
   } catch (err) {
     // A single-home rule rejection from the hook (defence in depth) is a
     // terminal 422, not a retryable 500. Every other error keeps its behaviour.
@@ -292,7 +309,7 @@ export async function POST(request: Request): Promise<Response> {
 // ── Refresh an engine-owned draft (no-overwrite enforcement) ─────────────────
 async function refreshExisting(args: {
   payload: Awaited<ReturnType<typeof getPayload>>;
-  tenant: { id: number | string };
+  tenant: { id: number | string; slug?: unknown };
   engine: { id: number | string };
   existing: Record<string, unknown>;
   titleStr: string;
@@ -302,8 +319,9 @@ async function refreshExisting(args: {
   sourceUrl: string | null;
   sourceName: string | null;
   expectedVersion: number | null;
+  bodyImages: IntakeBodyImage[];
 }): Promise<Response> {
-  const { payload, tenant, engine, existing, titleStr, dek, bodyMarkdownStr, takeaways, sourceUrl, sourceName, expectedVersion } = args;
+  const { payload, tenant, engine, existing, titleStr, dek, bodyMarkdownStr, takeaways, sourceUrl, sourceName, expectedVersion, bodyImages } = args;
   const articleId = existing.id as number | string;
 
   // Human-owned content is never overwritten.
@@ -357,6 +375,14 @@ async function refreshExisting(args: {
     data[field] = value;
   }
 
+  // Body images run only when the body is written (not locked), after every gate above.
+  let bodyImagesSummary: BodyImagesSummary | null = null;
+  if ("body" in data) {
+    const step = await applyIntakeBodyImages({ payload, tenantId: tenant.id, tenantSlug: String(tenant.slug ?? ""), body: data.body, images: bodyImages });
+    data.body = step.body;
+    bodyImagesSummary = step.summary;
+  }
+
   await scopedUpdate({
     payload,
     collection: "articles",
@@ -365,9 +391,9 @@ async function refreshExisting(args: {
     context: { engineWrite: true, engineId: engine.id },
     data,
   });
-  await logActivity({ payload, eventType: "engine_write_accepted", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, targetCollection: "articles", targetId: articleId, detail: { refreshed: true, skipped: [...locked] } });
+  await logActivity({ payload, eventType: "engine_write_accepted", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, targetCollection: "articles", targetId: articleId, detail: { refreshed: true, skipped: [...locked], ...(bodyImagesSummary ? { bodyImages: bodyImagesSummary } : {}) } });
   // `id` alias — see the note on the create-path response.
-  return json({ ok: true, id: articleId, articleId, status: "refreshed", skippedLockedFields: [...locked] }, 200);
+  return json({ ok: true, id: articleId, articleId, status: "refreshed", skippedLockedFields: [...locked], ...(bodyImagesSummary ? { bodyImages: bodyImagesResponse(bodyImagesSummary) } : {}) }, 200);
 }
 
 // ── Taxonomy resolution (all tenant-scoped) ─────────────────────────────────

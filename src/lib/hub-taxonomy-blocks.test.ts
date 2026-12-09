@@ -38,7 +38,9 @@ describe("markBlockedPillars (PA-11)", () => {
     assert.deepEqual(markBlockedPillars([pillar(1, "pressroom")], "world-travel-brief").map((p) => p.blocked), [false]);
     assert.deepEqual(markBlockedPillars([pillar(1, null)], "gcv").map((p) => p.blocked), [false]);
     assert.deepEqual(markBlockedPillars([pillar(1, " Exclusive ")], "gcv").map((p) => p.blocked), [false]);
-    assert.deepEqual(markBlockedPillars([pillar(1, " Events-Awards ")], "gtp").map((p) => p.blocked), [true]);
+    assert.deepEqual(markBlockedPillars([pillar(1, " Course-Reviews ")], "agr").map((p) => p.blocked), [true]);
+    // gtp events-awards is engine-writable since 02-12-26, so the hub does not block it either.
+    assert.deepEqual(markBlockedPillars([pillar(1, " Events-Awards ")], "gtp").map((p) => p.blocked), [false]);
   });
   it("adds ONLY `blocked`; keeps every other key and the order; does not mutate the input", () => {
     const items = [pillar(2, "b"), pillar(1, "pressroom")];
@@ -48,9 +50,13 @@ describe("markBlockedPillars (PA-11)", () => {
     assert.deepEqual(out.map((p) => p.id), [2, 1]);
     assert.deepEqual(Object.keys(out[0]!).sort(), ["blocked", "color", "description", "heading", "icon", "id", "navLabel", "order", "slug", "title"]);
   });
+  it("gtp (02-12-26): press-room hub-writable (single-home), events-awards and the other pillars not blocked", () => {
+    const gtp = markBlockedPillars([pillar(1, "press-room"), pillar(2, "events-awards"), pillar(3, "news")], "gtp");
+    assert.deepEqual(gtp.map((p) => p.blocked), [false, false, false]);
+  });
   it("works on a hubBlock's items without touching count / totalDocs / truncated", () => {
-    const b = hubBlock([{ id: 1, slug: "events-awards" }, { id: 2, slug: "x" }], 5, 1, sanitizeHubPillar);
-    const marked = { ...b, items: markBlockedPillars(b.items, "gtp") };
+    const b = hubBlock([{ id: 1, slug: "course-reviews" }, { id: 2, slug: "x" }], 5, 1, sanitizeHubPillar);
+    const marked = { ...b, items: markBlockedPillars(b.items, "agr") };
     assert.deepEqual([marked.count, marked.totalDocs, marked.truncated, marked.items.length, marked.items[0]!.blocked], [1, 5, true, 1, true]);
   });
   it("the taxonomy route applies it to the pillars block", () => {

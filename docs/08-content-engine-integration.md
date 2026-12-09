@@ -62,6 +62,66 @@ Content-Type: application/json
   stores the text it is sent and applies no label policy of its own.
 - Drafts are created in **`pending_review`** — the engine does NOT publish. An
   editor reviews and publishes.
+- `bodyImages` (optional, per-tenant switch, default OFF; wad-multi-image P1): up to 7
+  items `{ "url", "credit", "alt" }` placed as `upload` nodes inside the Lexical body.
+  See **Body images** below. Absent, empty, all-malformed, or a tenant not switched on
+  ⇒ the write, the response and the activity row are exactly as without the field.
+  When the step runs, the 201/200 response gains `bodyImages` (see below).
+
+### Body images (`bodyImages`)
+
+**Placement rule (07-12-26, owner).** Every image received (max 7) is used, minus fetch/validation/budget drops; nothing is "trimmed" any more. With M plain root paragraphs, up to 0 (M <= 2), 1 (3-4), 2 (5-6) or M-1 (M >= 7, i.e. long bodies get every image, at most one per gap between paragraphs) images go inline, evenly spread and never next to an existing upload; all other successful images are appended, in array order, as a consecutive gallery after the last root child. Node ids stay keyed by input index, so a refresh with the same inputs writes an identical body. Response shape unchanged.
+
+
+```json
+"bodyImages": [
+  { "url": "https://<engine-storage-host>/…/1.jpg", "credit": "Photo by Jane Doe / Source", "alt": "Neutral description" }
+]
+```
+
+- Runs only when the tenant slug is in `ENGINE_BODY_IMAGES_TENANTS` AND
+  `ENGINE_BODY_IMAGES_URL_HOSTS` is non-empty (empty host list = fail-closed: nothing is
+  looked up or fetched). Both are read on every call; change + Redeploy.
+- Item rules: `url` http(s) ≤ 2048 chars, `credit` ≤ 300, `alt` ≤ 200 (both trimmed,
+  non-empty). A malformed item is dropped on its own; duplicate URLs keep the first;
+  more than 7 ⇒ the first 7. Never a 400.
+- `url` MUST be a stable public URL (no signed/expiring query): the dedupe key is
+  sha256 of the trimmed URL string, so a different URL means a new Media.
+- Fetch: `https` only (no userinfo, no explicit port other than 443, no internal names,
+  no private IPs), host in
+  `ENGINE_BODY_IMAGES_URL_HOSTS` — EXACT hostnames, lowercase, NO wildcard
+  (`*.supabase.co` matches nothing). Every DNS answer must be public, redirects are
+  refused, 5 MB cap (streamed), only `image/jpeg`, `image/png`, `image/webp` (magic bytes
+  checked; GIF/SVG refused), 16 MP pixel cap for every type (the hero keeps its own caps). Bytes are stored as received: Central
+  does not re-encode, rotate or strip EXIF (the engine normalises before storing).
+- Media: tenant-scoped, `prefix` = tenant slug, `alt` + `credit` from the item, no
+  caption, filename `bodyimg-<sha256 32 hex>.<jpeg|png|webp>`. An existing Media with that
+  name is reused without a fetch; only an EMPTY `alt`/`credit` is filled from the item,
+  a non-empty value (e.g. edited in /admin) is never overwritten.
+- Body Media are created under the engine's `create_article` permission, exactly like
+  the intake hero (no separate media permission). The host allow-list is ONE list
+  shared by every enabled tenant.
+- Placement: with M plain paragraphs, k = min(N, floor(M/2)) images, each right after a
+  paragraph, never before the first paragraph, never two in a row, in array order.
+  Images beyond k are not fetched.
+- Budget: at most 3 in flight, ≤ 6 s per image, no image STARTS after 12 s, and a hard
+  20 s deadline (`BODY_IMAGES_HARD_DEADLINE_MS`) over the whole step (lookups, fetches,
+  Media create, reuse update): past it the article is written with NO body images and
+  every image is dropped as `budget`. The route's `maxDuration` is 60.
+- Upload node ids are keyed on the input index of the image, so a partial failure does
+  not change the ids of the other images.
+- Refresh (same `engineDraftId`): the body is rebuilt from markdown and the images are
+  placed again (reused, not duplicated); a locked `body` is not touched and no image
+  is fetched. Refreshing while the switch is OFF rebuilds the body WITHOUT images.
+- Any per-image failure drops that image; the article is still created/refreshed.
+  The `engine_write_accepted` activity row then carries `detail.bodyImages` (counts and
+  per-index drop codes, no URLs, no credits), and the response carries
+  `"bodyImages": { "placed": n, "dropped": n, "reasons": { "<code>": n } }` (counts and
+  codes only). When the step did not run, neither appears.
+- An enabled tenant with images but an empty host list logs one warn
+  (`[body-images] … ENGINE_BODY_IMAGES_URL_HOSTS is empty`, no URL).
+- `ENGINE_BODY_IMAGES_ALLOW_LOCAL=true` relaxes http/loopback/explicit ports for the local probe only
+  and is ignored when `VERCEL_ENV` is set or `NODE_ENV=production`.
 
 ## Responses
 
@@ -74,15 +134,21 @@ Content-Type: application/json
 | 401 | `{ ok:false, status:"unauthorized" }` | bad/suspended token |
 | 403 | `{ ok:false, status:"forbidden", reason }` | tenant/action not allowed |
 | 422 | `{ ok:false, status:"unprocessable", reason }` | feature disabled / unknown pillar |
-| 422 | `{ ok:false, status:"unprocessable", reason:"pillar not writable by engine: <slug>" }` | the pillar is engine-blocked for this tenant (`ENGINE_BLOCKED_PILLARS`: GCV `exclusive` and `pressroom`, BriefAsia `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost (`gtp`) `press-room` and `events-awards`, VowAsia (`vowasia`) `press-room`, `real-weddings` and `directory`, Asia Economic Review (`aer`) `long-view`, `interviews` and `in-focus`, AsiaGolfReview (`agr`) `course-reviews`, `rankings` and `press-room`, AsiaMaterialsBrief (`amb`) `press-room`, Pressroom / Press Room / Events & Awards articles come only from editors); the check is on the PRIMARY `pillarSlug` only (a gtp `news` primary with `sections:["events-awards"]` is not blocked by it); case/whitespace-insensitive match (the reason prints the normalised slug); applies to create AND refresh |
+| 422 | `{ ok:false, status:"unprocessable", reason:"pillar not writable by engine: <slug>" }` | the pillar is engine-blocked for this tenant (`ENGINE_BLOCKED_PILLARS`: GCV `exclusive` and `pressroom`, BriefAsia `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost (`gtp`) `press-room` (its `events-awards` was blocked too until the owner reopened it for the engine on 02-12-26), VowAsia (`vowasia`) `press-room`, `real-weddings` and `directory`, Asia Economic Review (`aer`) `long-view`, `interviews` and `in-focus`, AsiaGolfReview (`agr`) `course-reviews`, `rankings` and `press-room`, AsiaMaterialsBrief (`amb`) `press-room`, Pressroom / Press Room articles come only from editors); the check is on the PRIMARY `pillarSlug` only (an agr `golf-travel` primary with `sections:["rankings"]` is not blocked by it); case/whitespace-insensitive match (the reason prints the normalised slug); applies to create AND refresh |
 | 422 | `{ ok:false, status:"unprocessable", reason:"pillar rule: \"<slug>\" is a single-home pillar: …" }` | single-home pillar rule (`SINGLE_HOME_PILLARS`, BriefAsia `pressroom`, GCV `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost `gtp` `press-room`, VowAsia `vowasia` `press-room`, AsiaGolfReview `agr` `press-room` and AsiaMaterialsBrief `amb` `press-room`; gtp `events-awards` is not single-home): a Pressroom item may carry no other `sections[]` entry (an entry equal to the primary is ignored; for a single-home primary an unknown slug is refused too), no `subSectionSlug` / `subSectionSlugs[]` / `secondarySubSections`; and no article may list `pressroom` in `sections[]` (case/whitespace-insensitive). Checked before the idempotency lookup, so it applies to create AND refresh; logged as `integration_error`. Terminal: fix the payload, do not retry. `secondaryPillarSlugs` is never checked (ignored by intake) |
 | 5xx | `{ ok:false, status:"error" }` | transient — safe to retry |
 
 ### GlobalTravelPost (`gtp`) notes
 
 - Tenant slug / `publicationId` `gtp`. Engine-writable pillars: `news`, `destinations`,
-  `business-of-travel`, `experiences-luxury`; `press-room` and `events-awards` are
+  `business-of-travel`, `experiences-luxury`, `events-awards`; `press-room` is
   editor-only (422 above). Taxonomy source of truth: `scripts/lib/gtp-taxonomy.ts`.
+  **Owner decision 02-12-26:** `events-awards` (editor-only since launch) is reopened for
+  the engine ("news with substance": outcomes and figures from trade shows and award
+  results). The engine sends it with NO `subSectionSlug`; the sub-sections
+  `industry-calendar` and `gtp-events` stay editor-only by convention (Central does not
+  block sub-sections; the engine taxonomy omits them). Because the hub block derives from
+  the same map, the hub composer may write `events-awards` too. `press-room` stays blocked.
 - **`engineDraftId` convention:** send `content-engine:gtp:<article.id>` (stable per
   engine row, independent of the source URL; the gcv/wad clients already do this). Without
   it Central dedups on `sourceProvenance.url` only, and an article with no source URL has
@@ -179,6 +245,14 @@ Content-Type: application/json
   `the-brief`, `columns`, `explainers`, `press-room`; `press-room` is also single-home;
   unhyphenated `pressroom` means nothing for asn. Taxonomy source of truth:
   `scripts/lib/asn-taxonomy.ts`.
+- **Daily brief exception (D13, 02-12-26):** the engine may write `the-brief` ONLY for
+  its daily newsletter, when ALL hold: `contentType` is exactly `"daily-brief"`, an
+  explicit `slug` matching `^the-brief-\d{4}-\d{2}-\d{2}$`, and no sub-section
+  (`subSectionSlug`, `subSectionSlugs[]`, `secondarySubSections[]` absent or empty).
+  `engineDraftId`: `content-engine:asn:brief:<slug>`. Any other `the-brief` write
+  (no/other contentType, other slug, `week-ahead` / `weekend-read`), and every write to
+  `columns` / `explainers` / `press-room`, still answers 422. Code:
+  `isEngineDailyBriefException` in `src/lib/constants.ts`.
 - `engineDraftId`: `content-engine:asn:<article.id>`, same convention as gtp/vowasia/aer/agr/amb.
 - `byline` must equal an asn `authors.name` exactly (`Mark Chen`, `Anna Lee`, `Linh Tran`,
   `Ken Mori`, `Grace Ong`, `Ryan Cruz`); no shared "Asianomist Desk" / newsroom byline.

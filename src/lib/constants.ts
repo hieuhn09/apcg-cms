@@ -45,6 +45,12 @@ export type FeatureKey = (typeof FEATURE_KEYS)[number];
 // engine block checks the PRIMARY pillar only; `events-awards` is NOT
 // single-home, so it keeps sub-sections, secondary sections and a REQUIRED
 // author. The four other gtp pillars stay engine-writable.
+// Owner decision 02-12-26: `events-awards` is reopened for the engine ("news
+// with substance": outcomes and figures from trade shows and award results;
+// the engine sends it with NO sub-section). Only `press-room` stays
+// engine-blocked, so all five other gtp pillars are engine-writable. Because
+// the hub block derives from this map, the hub composer may write
+// `events-awards` too (owner answer Q1, 02-12-26).
 //
 // VowAsia (tenant `vowasia`, vowasia launch P1, owner decision 13-10-26):
 // `press-room` (hyphenated slug, like gtp; single-home too, see below) is
@@ -95,7 +101,7 @@ export const ENGINE_BLOCKED_PILLARS: Record<string, string[]> = {
   abb: ["pressroom"],
   gcv: ["exclusive", "pressroom"],
   "brief-asia": ["pressroom"],
-  gtp: ["press-room", "events-awards"],
+  gtp: ["press-room"],
   vowasia: ["press-room", "real-weddings", "directory"],
   wad: ["pressroom"],
   dtw: ["pressroom"],
@@ -165,6 +171,48 @@ export function isEngineBlockedPillar(tenantSlug: string | undefined | null, pil
   return (ENGINE_BLOCKED_PILLARS[tenantSlug] ?? []).some((s) => normalizeEngineBlockedSlug(s) === want);
 }
 
+// ── Engine daily-brief exception (asn The Brief, owner decision D13, 02-12-26) ──
+// The content engine publishes ONE daily newsletter per day for Asianomist into
+// the editor-only pillar `the-brief`. The block above stays as it is; this is a
+// NARROW carve-out read by the engine intake only (the hub keeps
+// `isHubBlockedPillar`, unchanged). Every condition must hold:
+//   - tenant + pillar listed below (today only asn / the-brief),
+//   - `contentType` is exactly "daily-brief",
+//   - an explicit `slug` matching ENGINE_DAILY_BRIEF_SLUG_RE (the-brief-YYYY-MM-DD),
+//   - no sub-section at all (`subSectionSlug`, `subSectionSlugs[]`,
+//     `secondarySubSections[]`), so `week-ahead` / `weekend-read` stay editor-only.
+// Anything else (ordinary asn articles, `columns` / `explainers` / `press-room`,
+// other tenants) is still refused with 422 "pillar not writable by engine".
+export const ENGINE_DAILY_BRIEF_PILLARS: Record<string, string[]> = {
+  asn: ["the-brief"],
+};
+
+/** Slug the engine must send for a daily brief in an engine-blocked pillar. */
+export const ENGINE_DAILY_BRIEF_SLUG_RE = /^the-brief-\d{4}-\d{2}-\d{2}$/;
+
+function hasAnySubSection(body: { subSectionSlug?: unknown; subSectionSlugs?: unknown; secondarySubSections?: unknown }): boolean {
+  const present = (x: unknown) => (typeof x === "string" ? x.trim() !== "" : x != null);
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v == null ? [] : [v]);
+  return present(body.subSectionSlug) || list(body.subSectionSlugs).some(present) || list(body.secondarySubSections).some((x) => x != null);
+}
+
+/**
+ * True when an engine intake request may write into an otherwise
+ * engine-blocked pillar because it is the tenant's daily brief (D13). Pure; the
+ * intake calls it only after `isEngineBlockedPillar` returned true.
+ */
+export function isEngineDailyBriefException(
+  tenantSlug: string | undefined | null,
+  body: { pillarSlug?: unknown; contentType?: unknown; slug?: unknown; subSectionSlug?: unknown; subSectionSlugs?: unknown; secondarySubSections?: unknown },
+): boolean {
+  if (!tenantSlug || typeof body.pillarSlug !== "string") return false;
+  const want = normalizeEngineBlockedSlug(body.pillarSlug);
+  if (!(ENGINE_DAILY_BRIEF_PILLARS[tenantSlug] ?? []).some((s) => normalizeEngineBlockedSlug(s) === want)) return false;
+  if (body.contentType !== "daily-brief") return false;
+  if (typeof body.slug !== "string" || !ENGINE_DAILY_BRIEF_SLUG_RE.test(body.slug)) return false;
+  return !hasAnySubSection(body);
+}
+
 // ── Single-home pillars ─────────────────────────────────────────────────────
 // A single-home pillar's articles belong to nothing else: no secondary
 // sections, no sub-section, never added as another article's secondary section,
@@ -178,7 +226,7 @@ export function isEngineBlockedPillar(tenantSlug: string | undefined | null, pil
 // protected from rename / tenant move / in-use delete by the Pillars guards.
 // GTP `press-room` (hyphenated, exact slug; gtp-launch P1) is single-home with
 // an optional author, like the Pressroom pillars; GTP `events-awards` is NOT
-// (it is only engine-blocked, above).
+// (it was only engine-blocked, above; since 02-12-26 it is not blocked at all).
 // VowAsia `press-room` (vowasia launch P1, owner decision 13-10-26: "pressroom
 // is a pillar and has no secondary pillar") is single-home with an optional
 // author, exactly like GTP `press-room`.
