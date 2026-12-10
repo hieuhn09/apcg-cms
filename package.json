@@ -42,6 +42,8 @@
     "probe:gtp": "tsx scripts/gtp-probe.ts",
     "probe:hero-replace": "tsx scripts/hero-replace-probe.ts",
     "probe:body-images": "tsx scripts/body-images-probe.ts",
+    "test:engine-conflict-log": "tsx --test src/lib/engine-conflict-log.test.ts",
+    "probe:engine-conflict-log": "tsx scripts/engine-conflict-log-probe.ts",
     "test:single-home": "tsx --test src/lib/single-home-pillars.test.ts src/hooks/single-home-pillar.test.ts scripts/lib/local-db-guard.test.ts scripts/lib/gtp-taxonomy.test.ts scripts/lib/vowasia-taxonomy.test.ts scripts/lib/aer-taxonomy.test.ts scripts/lib/agr-taxonomy.test.ts scripts/lib/amb-taxonomy.test.ts scripts/lib/asn-taxonomy.test.ts scripts/lib/central-db-name-guard.test.ts scripts/lib/abb-taxonomy.test.ts",
     "payload": "payload",
     "payload:generate-types": "payload generate:types",
