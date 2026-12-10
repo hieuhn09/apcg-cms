@@ -393,6 +393,46 @@ PR (no migration). Media already created stay (harmless).
 `invalid_hero_url` (private address / redirect), `fetch_failed`, `hero_not_an_image`,
 `hero_too_large`, `upload_failed`, `budget`, `trimmed` (more images than slots), `error`.
 
+## Reader cache webhooks (long article TTL, review fixes 10-12-26)
+
+Reader article pages are cached for hours (brief-asia-web plan `article-isr-long-ttl_09-12-26`),
+so the signed `/api/revalidate` webhook is the only fast refresh path.
+
+What sends a webhook (all honour `context.disableRevalidate`; bulk scripts must set it):
+
+| Change | Claims / tags | Note |
+|---|---|---|
+| Article save | `articles:all`, `slug`, `workflowStatus`, `previousWorkflowStatus`, optional `previousSlug` | `previousSlug` only on a same-save rename |
+| Article delete | `articles:all`, `slug`, `deleted` | |
+| Media alt / caption / credit edit (update only) | `articles:all`, no slug | refreshes every article page of the tenant |
+| Media focal edit (`HUB_FOCAL_TENANTS` only) | `articles:all`, no slug | |
+| Author / Tag update with a real change, or delete | `authors:all` / `tags:all` | never on create (engine intake find-or-creates) |
+| Pillar / SubSection save | existing tags | busts all article pages + related rails of the tenant |
+| Countries | none | global collection; edits show after the TTL |
+
+Delivery: up to 2 attempts. Attempt 2 only after a network error, timeout or HTTP >= 500 (incl. 503),
+400 ms backoff, whole call capped at 8 s; a 4xx is never retried. The webhook runs inside the save
+(and inside engine intake), so a down reader adds up to 8 s to a save.
+
+**Force an article takedown now:** re-save or republish the article in Payload (every save re-sends
+the webhook; an unpublish carries `workflowStatus` + `previousWorkflowStatus`). Re-saving an article
+that is ALREADY hidden busts its own page only (equal statuses), not other articles' related rails;
+for the rails save any Pillar of that tenant (busts all article pages + related).
+
+**Old URL still served after a slug rename:** detection works only when the rename and the publish
+happen in ONE save (`previousDoc` is the latest version, not the published row; a rename saved as
+draft and published later sends no `previousSlug`). Fix: save any Pillar of the tenant, or bump the
+reader's by-slug key `article:by-slug-v5` in a hotfix PR. A non-default-locale rename does not
+rename the English URL.
+
+**What to check in logs:**
+- Central runtime logs: `[revalidate] →` (first-try ok), `ok on retry (attempt 2)`,
+  `rejected: HTTP 4xx` (secret mismatch / reader unconfigured, not retried), `timed out` / `failed`,
+  `FAILED after 2 attempts` (reader down; re-save once it is back).
+- Reader runtime logs: `[revalidate] 200 ok` (claims `slug`, `plan`, `busted`) and
+  `[revalidate] second bust done`. Missing reader line = re-save once more.
+- A reader redeploy does NOT clear the cache (keys survive deploys).
+
 ## Token rotation
 
 `tsx scripts/mint-token.ts read --tenant <slug>` / `engine --engine "<name>"`.
