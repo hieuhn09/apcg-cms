@@ -6,7 +6,7 @@ import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import type { Payload } from "payload";
-import { applyIntakeBodyImages, bodyImagesResponse, payloadBodyImagesDeps, runBodyImages, type BodyImagesDeps } from "./intake-body-images-core";
+import { applyIntakeBody, bodyImagesResponse, payloadBodyImagesDeps, runBodyImages, type BodyImagesDeps } from "./intake-body-images-core";
 import { bodyImageNodeId } from "./intake-body-images-place";
 import { bodyImageMediaName, bodyImageMediaNames, type IntakeBodyImage } from "./intake-body-images";
 import type { HeroUploadDeps } from "./engine-hero-upload";
@@ -386,13 +386,16 @@ describe("EVL cycle 1 fixes", () => {
     const payload = { find: async () => { calls++; return { docs: [] }; }, create: async () => { calls++; return {}; }, update: async () => { calls++; return {}; }, logger: { warn: (m: string) => warns.push(m), info: () => {}, error: () => {} } } as unknown as Payload;
     try {
       const b = body(4);
-      const r = await applyIntakeBodyImages({ payload, tenantId: 3, tenantSlug: "wad", body: b, images: [img(1)] });
+      // The route entry point (applyIntakeBody since the marker step); fake converters, so no editor config.
+      const converters = { plain: async () => b, inline: async () => (): unknown => { throw new Error("not used"); } };
+      const images = [{ ...img(1), rawIndex: 0 }];
+      const r = await applyIntakeBody({ payload, tenantId: 3, tenantSlug: "wad", markdown: "p0\n\np1", images, converters });
       assert.equal(r.summary, null);
       assert.equal(r.body, b);
       assert.equal(calls, 0);
       assert.equal(warns.length, 1);
       assert.ok(!warns[0]!.includes("http"));
-      const r2 = await applyIntakeBodyImages({ payload, tenantId: 3, tenantSlug: "gcv", body: b, images: [img(1)] });
+      const r2 = await applyIntakeBody({ payload, tenantId: 3, tenantSlug: "gcv", markdown: "p0\n\np1", images, converters });
       assert.equal(r2.summary, null);
       assert.equal(warns.length, 1, "no warn for a tenant that is off");
     } finally {

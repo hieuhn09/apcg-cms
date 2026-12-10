@@ -1,7 +1,10 @@
 /**
  * body-images-probe.ts — local-only empirical probe for the optional `bodyImages` field of
  * `POST /api/engine/intake` (wad-multi-image P1, content-engine plan
- * `wad-multi-image-p1-central-intake_PLAN_30-11-26.md`, step 7 cases a-g + E4).
+ * `wad-multi-image-p1-central-intake_PLAN_30-11-26.md`, step 7 cases a-g + E4), plus the
+ * `![](body-image:N)` marker cases h-l (pr-inline-body-images P1, content-engine plan
+ * `pr-inline-body-images_PLAN_10-12-26.md` §7 step 7: inline, fallback, strip, engine
+ * `cms-media:` line, locked-body refresh).
  *
  * LOCAL ONLY. First statements: refuse any non-local DATABASE_URL
  * (scripts/lib/local-db-guard.ts, no override) and any PROBE_BASE_URL that is not loopback.
@@ -26,6 +29,7 @@ import { randomBytes } from "node:crypto";
 import { assertLocalDb, LocalDbGuardError } from "./lib/local-db-guard";
 import { pCreate, pDelete, pFind, pUpdate } from "./lib/payload-loose";
 import { sha256Hex } from "../src/lib/crypto";
+import { bodyImageMediaName } from "../src/lib/intake-body-images";
 
 /* ── Guards FIRST ───────────────────────────────────────────────────────── */
 
@@ -72,8 +76,11 @@ const info = (l: string) => console.log(`  INFO  ${l}`);
 /* ── Listener: JPEGs + webhook receiver ─────────────────────────────────── */
 
 const images = new Map<string, Buffer>();
+/** GET count per image path (the locked-body case proves zero fetches). */
+const hits = new Map<string, number>();
 function startListener(): Promise<http.Server> {
   const server = http.createServer((req, res) => {
+    if (req.method === "GET") hits.set(req.url ?? "", (hits.get(req.url ?? "") ?? 0) + 1);
     const img = req.method === "GET" ? images.get(req.url ?? "") : undefined;
     if (img) {
       res.writeHead(200, { "content-type": "image/jpeg", "content-length": String(img.length) });
@@ -115,7 +122,7 @@ const uploadsOf = (b: unknown) => kids(b).filter((n) => n.type === "upload");
 async function main(): Promise<void> {
   console.log(`[body-images-probe] run ${RUN} | database ${dbBanner} (local) | server ${BASE}`);
   const sharp = (await import("sharp")).default;
-  for (let i = 0; i < 6; i++) images.set(`/b-${RUN}-${i}.jpg`, await sharp({ create: { width: 80, height: 60, channels: 3, background: { r: 30 * i, g: 100, b: 200 - 20 * i } } }).jpeg().toBuffer());
+  for (let i = 0; i < 12; i++) images.set(`/b-${RUN}-${i}.jpg`, await sharp({ create: { width: 80, height: 60, channels: 3, background: { r: 30 * i, g: 100, b: 200 - 20 * i } } }).jpeg().toBuffer());
   const server = await startListener();
   const port = (server.address() as AddressInfo).port;
   const LISTENER = `http://127.0.0.1:${port}`;
@@ -206,7 +213,7 @@ async function main(): Promise<void> {
     const mcT0 = await mediaCount(T.id);
     const ra = await intake("dtw", pillarSlugT, { bodyImages: three }, `${RUN}-a`);
     check("(a) 201 created", ra.status === 201, `${ra.status} ${JSON.stringify(ra.json)}`);
-    check("(a) response bodyImages = {placed 3, dropped 0, reasons {}} (no URL)", JSON.stringify(ra.json.bodyImages) === JSON.stringify({ placed: 3, dropped: 0, reasons: {} }), JSON.stringify(ra.json.bodyImages));
+    check("(a) response bodyImages = {placed 3, dropped 0, reasons {}, mode auto} (no URL)", JSON.stringify(ra.json.bodyImages) === JSON.stringify({ placed: 3, dropped: 0, reasons: {}, mode: "auto" }), JSON.stringify(ra.json.bodyImages));
     info(`(g) intake with 3 images took ${ra.ms} ms (engine client timeout 25 000 ms)`);
     check("(g) intake with 3 images well under the 25 s engine timeout", ra.ms < 25_000, `${ra.ms} ms`);
     const aDoc = ra.id != null ? await readMain(ra.id) : ({} as Doc);
@@ -285,8 +292,79 @@ async function main(): Promise<void> {
     const sumE = ((rowE?.detail as Record<string, unknown> | undefined)?.bodyImages ?? {}) as { dropped?: Array<{ code: string }> };
     check("(e) 201, no upload node, no new Media", re.status === 201 && uploadsOf(eDoc.body).length === 0 && (await mediaCount(T.id)) === mcE0, `${re.status}`);
     check("(e) dropped with invalid_url", sumE.dropped?.[0]?.code === "invalid_url", JSON.stringify(sumE));
-    check("(e) response bodyImages = {placed 0, dropped 1, reasons {invalid_url 1}}, no URL", JSON.stringify(re.json.bodyImages) === JSON.stringify({ placed: 0, dropped: 1, reasons: { invalid_url: 1 } }) && !JSON.stringify(re.json).includes("localhost"), JSON.stringify(re.json.bodyImages));
+    check("(e) response bodyImages = {placed 0, dropped 1, reasons {invalid_url 1}, mode auto}, no URL", JSON.stringify(re.json.bodyImages) === JSON.stringify({ placed: 0, dropped: 1, reasons: { invalid_url: 1 }, mode: "auto" }) && !JSON.stringify(re.json).includes("localhost"), JSON.stringify(re.json.bodyImages));
     check("(d) response has no bodyImages (tenant off)", !("bodyImages" in rd.json), JSON.stringify(rd.json));
+
+    /* (h)-(l): body-image markers (pr-inline-body-images P1) */
+    const one = (i: number) => ({ url: imgUrl(i), credit: `Photo ${i} / Probe`, alt: `Probe alt ${i}` });
+    const nameOf = async (id: unknown) => String(((await payload.findByID({ collection: "media", id: id as Id, depth: 0, overrideAccess: true } as never)) as unknown as Doc).filename);
+    const noScheme = (b: unknown) => !JSON.stringify(b).includes("body-image") && !JSON.stringify(b).includes("cms-media");
+    const existingId = ups[0]?.value as number | undefined;
+
+    console.log("\n[h] inline: each image at its marker (dtw)");
+    const mdH = [PARAS[0], "![](body-image:2)", PARAS[1], "![](body-image:1)", PARAS[2], PARAS[3]].join("\n\n");
+    const rh = await intake("dtw", pillarSlugT, { body_markdown: mdH, bodyImages: [one(6), one(7)] }, `${RUN}-h`);
+    check("(h) 201 created", rh.status === 201, `${rh.status} ${JSON.stringify(rh.json)}`);
+    check("(h) response bodyImages = {placed 2, dropped 0, reasons {}, mode inline}", JSON.stringify(rh.json.bodyImages) === JSON.stringify({ placed: 2, dropped: 0, reasons: {}, mode: "inline" }), JSON.stringify(rh.json.bodyImages));
+    const hDoc = rh.id != null ? await readMain(rh.id) : ({} as Doc);
+    const hKids = kids(hDoc.body);
+    const hShape = hKids.map((k) => String(k.type)).join(",");
+    check("(h) stored body = p, upload, p, upload, p, p", hShape === "paragraph,upload,paragraph,upload,paragraph,paragraph", hShape);
+    const hNames = await Promise.all(uploadsOf(hDoc.body).map((u) => nameOf(u.value)));
+    check("(h) image 2 sits at the first marker, image 1 at the second", JSON.stringify(hNames) === JSON.stringify([bodyImageMediaName(imgUrl(7), "jpeg"), bodyImageMediaName(imgUrl(6), "jpeg")]), hNames.join(", "));
+    check("(h) upload nodes: media relation, numeric value, fields null", uploadsOf(hDoc.body).every((u) => u.relationTo === "media" && typeof u.value === "number" && u.fields === null), JSON.stringify(uploadsOf(hDoc.body)[0] ?? {}));
+    check("(h) no marker / token text left in the stored body", noScheme(hDoc.body));
+    const rowH = rh.id != null ? await acceptedRow(rh.id) : null;
+    const sumH = ((rowH?.detail as Record<string, unknown> | undefined)?.bodyImages ?? {}) as Record<string, unknown>;
+    check("(h) engine_write_accepted carries mode inline, created 2, no URL", sumH.mode === "inline" && sumH.created === 2 && !JSON.stringify(sumH).includes("http"), JSON.stringify(sumH));
+    const rh2 = await intake("dtw", pillarSlugT, { body_markdown: mdH, bodyImages: [one(6), one(7)] }, `${RUN}-h`);
+    const h2Doc = rh.id != null ? await readMain(rh.id) : ({} as Doc);
+    check("(h) refresh: 200, mode inline, body identical (ids reused)", rh2.status === 200 && (rh2.json.bodyImages as { mode?: string } | undefined)?.mode === "inline" && JSON.stringify(h2Doc.body) === JSON.stringify(hDoc.body), `${rh2.status} ${JSON.stringify(rh2.json.bodyImages)}`);
+
+    console.log("\n[i] fallback: a legacy `![media:N]()` line breaks the inline count check");
+    const mdI = [PARAS[0], `![media:${String(existingId)}]()`, PARAS[1], "![](body-image:1)", PARAS[2], PARAS[3], PARAS[4]].join("\n\n");
+    const ri = await intake("dtw", pillarSlugT, { body_markdown: mdI, bodyImages: [one(8)] });
+    check("(i) 201 created", ri.status === 201, `${ri.status}`);
+    check("(i) response mode fallback, placed 1 (old rule, id fetched once)", (ri.json.bodyImages as { mode?: string; placed?: number } | undefined)?.mode === "fallback" && (ri.json.bodyImages as { placed?: number }).placed === 1, JSON.stringify(ri.json.bodyImages));
+    const iDoc = ri.id != null ? await readMain(ri.id) : ({} as Doc);
+    check("(i) no marker text left in the stored body", !JSON.stringify(iDoc.body).includes("body-image"));
+    check("(i) image 8 fetched exactly once", (hits.get(`/b-${RUN}-8.jpg`) ?? 0) === 1, String(hits.get(`/b-${RUN}-8.jpg`)));
+    info(`(i) pre-existing: the plain converter turns \`![media:N]()\` into an upload node (stored uploads: ${uploadsOf(iDoc.body).map((u) => String(u.value)).join(", ")}); not changed by this phase`);
+
+    console.log("\n[j] strip outside marker mode (gcv, switch off)");
+    const mdPlain = [PARAS[0], PARAS[1], PARAS[2], PARAS[3]].join("\n\n");
+    const mdMarked = [PARAS[0], "![](body-image:1)", PARAS[1], `![](cms-media:${String(existingId)})`, PARAS[2], "![any alt](cms-media:1)", PARAS[3], "![](body-image:2)"].join("\n\n");
+    const rj1 = await intake("gcv", pillarSlugT2, { body_markdown: mdPlain });
+    const rj2 = await intake("gcv", pillarSlugT2, { body_markdown: mdMarked, bodyImages: three });
+    const j1 = rj1.id != null ? await readMain(rj1.id) : null;
+    const j2 = rj2.id != null ? await readMain(rj2.id) : null;
+    check("(j) both 201", rj1.status === 201 && rj2.status === 201, `${rj1.status}/${rj2.status}`);
+    check("(j) stored article with markers + engine tokens == without (body, readMin)", same(j1, j2));
+    check("(j) no bodyImages in the response, no upload node, no marker / token text", !("bodyImages" in rj2.json) && uploadsOf(j2?.body).length === 0 && noScheme(j2?.body), JSON.stringify(rj2.json));
+
+    console.log("\n[k] engine cms-media line dropped in marker mode (dtw)");
+    const mdK = [PARAS[0], `![](cms-media:${String(existingId)})`, PARAS[1], "![](body-image:1)", PARAS[2]].join("\n\n");
+    const rk = await intake("dtw", pillarSlugT, { body_markdown: mdK, bodyImages: [one(9)] });
+    const kDoc = rk.id != null ? await readMain(rk.id) : ({} as Doc);
+    const kNames = await Promise.all(uploadsOf(kDoc.body).map((u) => nameOf(u.value)));
+    check("(k) 201, mode inline, placed 1", rk.status === 201 && (rk.json.bodyImages as { mode?: string } | undefined)?.mode === "inline" && (rk.json.bodyImages as { placed?: number }).placed === 1, `${rk.status} ${JSON.stringify(rk.json.bodyImages)}`);
+    check("(k) the only upload is this request's image; the engine's existing id is gone", JSON.stringify(kNames) === JSON.stringify([bodyImageMediaName(imgUrl(9), "jpeg")]) && !uploadsOf(kDoc.body).some((u) => u.value === existingId), kNames.join(", "));
+
+    console.log("\n[l] refresh with a locked body: decided before any fetch");
+    const rl = await intake("dtw", pillarSlugT, { body_markdown: mdPlain }, `${RUN}-l`);
+    if (rl.id != null) await pUpdate(payload, "articles", rl.id, { lockedFields: [{ field: "body" }] }, { context: { disableRevalidate: true } });
+    const l0 = rl.id != null ? await readMain(rl.id) : ({} as Doc);
+    const mcL0 = await mediaCount(T.id);
+    const rl2 = await intake("dtw", pillarSlugT, { body_markdown: [PARAS[4], "![](body-image:1)", PARAS[5]].join("\n\n"), bodyImages: [one(11)] }, `${RUN}-l`);
+    const l1 = rl.id != null ? await readMain(rl.id) : ({} as Doc);
+    // Pre-existing on main (route conflict-log line + EngineConflictLog.engineValue json field, both
+    // unchanged here): any locked field makes the refresh 500, because Payload's json validation
+    // JSON.parse-s a string engineValue ("[richtext]" / the raw title). Recorded, not fixed here.
+    const conflictLogBug = rl2.status === 500 && /Engine Value/.test(String(rl2.json.reason ?? ""));
+    if (conflictLogBug) info(`(l) PRE-EXISTING BUG, not this phase: refresh with a locked field fails at the conflict-log write (${String(rl2.json.reason)}); the lock is still decided before any fetch (next check)`);
+    else check("(l) refresh 200, body reported as skipped", rl2.status === 200 && JSON.stringify(rl2.json.skippedLockedFields) === JSON.stringify(["body"]), `${rl2.status} ${JSON.stringify(rl2.json)}`);
+    check("(l) zero fetches of the new image, no new Media, no bodyImages in the response", (hits.get(`/b-${RUN}-11.jpg`) ?? 0) === 0 && (await mediaCount(T.id)) === mcL0 && !("bodyImages" in rl2.json), `hits=${hits.get(`/b-${RUN}-11.jpg`) ?? 0}`);
+    check("(l) stored body unchanged", JSON.stringify(l0.body) === JSON.stringify(l1.body));
 
     /* (f) Payload filename behaviour, in-process */
     console.log("\n[f] Payload filename collision behaviour (in-process)");

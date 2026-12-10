@@ -17,6 +17,7 @@ import config from "@payload-config";
 import { authenticateEngine } from "@/lib/engine-auth";
 import { featureEnabled, supportedLanguages } from "@/lib/tenant";
 import { markdownToLexical } from "@/lib/markdown";
+import { cleanIntakeMarkdown } from "@/lib/body-image-marker";
 import { logActivity } from "@/lib/activity";
 import { json, isNonEmptyString } from "@/lib/http";
 import { PROTECTED_TRANSLATION_STATES } from "@/lib/constants";
@@ -103,7 +104,8 @@ export async function POST(request: Request): Promise<Response> {
   const localized: Record<string, unknown> = {};
   if (isNonEmptyString(fields.title)) localized.title = fields.title.trim();
   if (isNonEmptyString(fields.dek)) localized.dek = fields.dek.trim();
-  if (isNonEmptyString(fields.body_markdown)) localized.body = await markdownToLexical(payload, fields.body_markdown);
+  // Translations never place body images: markers, engine `cms-media:` lines and loose `body-image:` text are stripped (same strip as the intake).
+  if (isNonEmptyString(fields.body_markdown)) localized.body = await markdownToLexical(payload, cleanIntakeMarkdown(fields.body_markdown));
 
   const version = typeof article.version === "number" ? article.version : 1;
   const newRow: StatusRow = {

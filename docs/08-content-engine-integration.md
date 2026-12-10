@@ -72,6 +72,32 @@ Content-Type: application/json
 
 **Placement rule (07-12-26, owner).** Every image received (max 7) is used, minus fetch/validation/budget drops; nothing is "trimmed" any more. With M plain root paragraphs, up to 0 (M <= 2), 1 (3-4), 2 (5-6) or M-1 (M >= 7, i.e. long bodies get every image, at most one per gap between paragraphs) images go inline, evenly spread and never next to an existing upload; all other successful images are appended, in array order, as a consecutive gallery after the last root child. Node ids stay keyed by input index, so a refresh with the same inputs writes an identical body. Response shape unchanged.
 
+**Inline markers (10-12-26, PR inline body images phase 1, branch `claude/pr-inline-body-images`, NOT merged).** The engine can say exactly where each image goes. A body without markers keeps the rule above, unchanged.
+
+- Marker: a standalone paragraph `![](body-image:N)` in `body_markdown`. N is the 1-based
+  index into the RAW `bodyImages` array as sent (before malformed or duplicate items are
+  dropped). The whole line must match `^!\[\]\(body-image:([A-Za-z0-9_-]{1,64})\)$`; lines
+  are split on `\n` only; the line above and the line below must be empty (or the start/end
+  of the body); it must sit outside ``` / ~~~ fences. A repeated key keeps the first.
+- Marker mode runs only when ALL hold: at least one valid marker, non-empty `bodyImages`,
+  the tenant in `ENGINE_BODY_IMAGES_TENANTS`, and a non-empty `ENGINE_BODY_IMAGES_URL_HOSTS`.
+  Each named image is fetched with the same strict fetch and budget and lands exactly at
+  its marker. An image with no marker is not placed (code `trimmed`). A marker naming a
+  dropped or out-of-range item is removed (code `invalid_item`). A failed fetch, or the
+  deadline, removes its marker line.
+- Always, in every tenant and mode, before conversion: marker lines, any other
+  `body-image:` text, and any engine line shaped like a hub media token
+  (`![<any alt>](cms-media:<id>)`) are removed. `readMin` is counted on that cleaned text.
+  `POST /api/engine/translation` cleans its `body_markdown` the same way.
+- Safety net: the stored body may only reference upload ids that this request fetched or
+  reused. If the inline conversion throws, or that check fails, Central converts the
+  cleaned text plainly and places the images it already fetched by the old rule (no
+  refetch), logs `[body-images] tenant <slug>: inline placement failed (<reason>); used the
+  auto placement instead` (no URL), and answers `mode: "fallback"`.
+- Response and `detail.bodyImages` gain `mode`: `inline` (markers), `auto` (old rule) or
+  `fallback`. `dropped` stays `received - placed`; `invalid_item` markers name items that
+  are not in `received`, so they show only in `reasons`.
+
 
 ```json
 "bodyImages": [
@@ -111,13 +137,14 @@ Content-Type: application/json
 - Upload node ids are keyed on the input index of the image, so a partial failure does
   not change the ids of the other images.
 - Refresh (same `engineDraftId`): the body is rebuilt from markdown and the images are
-  placed again (reused, not duplicated); a locked `body` is not touched and no image
-  is fetched. Refreshing while the switch is OFF rebuilds the body WITHOUT images.
+  placed again (reused, not duplicated); a locked `body` is not touched, not converted
+  and no image is fetched (the lock is decided before any image work). Refreshing while
+  the switch is OFF rebuilds the body WITHOUT images.
 - Any per-image failure drops that image; the article is still created/refreshed.
   The `engine_write_accepted` activity row then carries `detail.bodyImages` (counts and
   per-index drop codes, no URLs, no credits), and the response carries
-  `"bodyImages": { "placed": n, "dropped": n, "reasons": { "<code>": n } }` (counts and
-  codes only). When the step did not run, neither appears.
+  `"bodyImages": { "placed": n, "dropped": n, "reasons": { "<code>": n }, "mode": "inline|auto|fallback" }`
+  (counts and codes only). When the step did not run, neither appears.
 - An enabled tenant with images but an empty host list logs one warn
   (`[body-images] … ENGINE_BODY_IMAGES_URL_HOSTS is empty`, no URL).
 - `ENGINE_BODY_IMAGES_ALLOW_LOCAL=true` relaxes http/loopback/explicit ports for the local probe only

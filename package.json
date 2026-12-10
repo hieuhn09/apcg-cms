@@ -16,7 +16,7 @@
     "test:intake-caption": "tsx --test src/lib/intake-hero-caption.test.ts",
     "test:engine-hero": "tsx --test src/lib/engine-hero-replace-pure.test.ts src/lib/engine-hero-upload.test.ts src/hooks/hero-swap-bookkeeping.test.ts src/lib/scoped-update.test.ts src/lib/engine-hero-replace-core.test.ts",
     "test:engine-brief": "tsx --test src/lib/engine-daily-brief-exception.test.ts",
-    "test:engine-body-images": "tsx --test src/lib/engine-body-images-switch.test.ts src/lib/intake-body-images.test.ts src/lib/intake-body-images-place.test.ts src/lib/intake-body-images-core.test.ts",
+    "test:engine-body-images": "tsx --test src/lib/engine-body-images-switch.test.ts src/lib/intake-body-images.test.ts src/lib/intake-body-images-place.test.ts src/lib/intake-body-images-core.test.ts src/lib/body-image-marker.test.ts src/lib/intake-body-images-marker.test.ts",
     "test:hub-media": "tsx --test src/lib/hub-media-validate.test.ts src/lib/media-create.test.ts src/lib/hub-author-media-token.test.ts src/lib/hub-media-article.test.ts",
     "test:hub-direct-upload": "tsx --test src/lib/hub-direct-upload-pure.test.ts src/lib/hub-direct-upload-core.test.ts src/lib/hub-taxonomy-blocks.test.ts src/lib/hub-tags-usage.test.ts scripts/lib/r2-cors-rules.test.ts",
     "test:hub-pressroom": "tsx --test src/lib/hub-pressroom.test.ts src/lib/hub-pin-exclusive.test.ts",
