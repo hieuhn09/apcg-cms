@@ -313,9 +313,13 @@ human edits it, re-sends return 409 and are not applied.
 ## Conflict handling
 
 On a refresh, any field listed in the article's **lockedFields** is skipped and
-recorded in **Engine Conflict Log** (with `engineValue` vs `currentValue`). A
-human-edited article is refused entirely (409). All outcomes are recorded in the
-**Activity Log**.
+recorded in **Engine Conflict Log** (with `engineValue` vs `currentValue`) and the
+refresh still succeeds (200, `skippedLockedFields`). Both values are stored as one
+object shape: `{kind:"text",text}`, `{kind:"number",number}` (version mismatch),
+`{kind:"richtext",topLevelNodes}` (a body is summarised, never copied), `{kind:"empty"}`
+or `{kind:"other",type}`. Writing the log is best-effort: a logging failure never
+changes the intake response. A human-edited article is refused entirely (409). All
+outcomes are recorded in the **Activity Log**.
 
 ## Translation jobs
 

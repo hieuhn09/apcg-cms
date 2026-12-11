@@ -43,6 +43,7 @@ import { scopedCreate, scopedUpdate, scopedFind } from "@/lib/scoped";
 import { toContentTypeValue, isEngineBlockedPillar, isEngineDailyBriefException, normalizeEngineBlockedSlug } from "@/lib/constants";
 import { featureEnabled } from "@/lib/tenant";
 import { logActivity } from "@/lib/activity";
+import { logEngineConflict } from "@/lib/engine-conflict-log";
 import { json, slugify, isNonEmptyString } from "@/lib/http";
 import { checkIntakeSingleHome, isSingleHomeRuleError, humanErrorMessage } from "@/lib/single-home-pillars";
 import { parseImageCaption, parseIntakeHeroFocal } from "@/lib/intake-hero-caption";
@@ -339,11 +340,7 @@ async function refreshExisting(args: {
   // Optimistic lock.
   const currentVersion = typeof existing.version === "number" ? existing.version : 0;
   if (expectedVersion != null && expectedVersion !== currentVersion) {
-    await payload.create({
-      collection: "engineConflictLog",
-      overrideAccess: true,
-      data: { tenant: tenant.id, article: articleId, engine: engine.id, field: "version", engineValue: expectedVersion, currentValue: currentVersion, reason: "version_mismatch" } as never,
-    });
+    await logEngineConflict({ payload, tenantId: tenant.id, articleId, engineId: engine.id, field: "version", engineValue: expectedVersion, currentValue: currentVersion, reason: "version_mismatch" });
     return json({ ok: false, status: "conflict", reason: "version_mismatch", articleId, currentVersion }, 409);
   }
 
@@ -369,11 +366,7 @@ async function refreshExisting(args: {
   const data: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(candidates)) {
     if (locked.has(field)) {
-      await payload.create({
-        collection: "engineConflictLog",
-        overrideAccess: true,
-        data: { tenant: tenant.id, article: articleId, engine: engine.id, field, engineValue: typeof value === "string" ? value : "[richtext]", currentValue: existing[field] ?? null, reason: "locked" } as never,
-      });
+      await logEngineConflict({ payload, tenantId: tenant.id, articleId, engineId: engine.id, field, engineValue: value, currentValue: existing[field], reason: "locked" });
       continue;
     }
     data[field] = value;

@@ -8,6 +8,12 @@ import { isSystemAdmin, memberTenantIds } from "@/access/helpers";
  * mismatch. Read-only in admin. The `tenant` field is added by the plugin.
  *
  * ActivityLog carries the coarse rollup; this is the per-field detail.
+ *
+ * Write ONLY through `logEngineConflict()` (src/lib/engine-conflict-log.ts): it stores
+ * `engineValue` / `currentValue` in one object shape (`{kind:"text",text}`,
+ * `{kind:"number",number}`, `{kind:"richtext",topLevelNodes}`, `{kind:"empty"}`,
+ * `{kind:"other",type}`) and never throws. A bare string in these json fields is parsed as
+ * JSON text by Payload and rejected, which turned engine refreshes into HTTP 500 (10-12-26).
  */
 export const EngineConflictLog: CollectionConfig = {
   slug: "engineConflictLog",
