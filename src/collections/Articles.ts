@@ -4,7 +4,7 @@ import { isSystemAdmin, tenantIdsWithRole, toId } from "@/access/helpers";
 import { featureGatedAccess, featureGatedReadVersions } from "@/access/features";
 import { uniqueWithinTenant } from "@/hooks/unique-within-tenant";
 import { tenantHasFeature } from "@/lib/tenant";
-import { revalidateHooks } from "@/hooks/revalidate";
+import { revalidateArticleHooks } from "@/hooks/revalidate";
 import {
   articleBookkeeping,
   articleActivity,
@@ -27,7 +27,7 @@ import {
 } from "@/lib/constants";
 import { LOCALE_CODES, LOCALE_LABELS } from "@/lib/locales";
 
-const { afterChange: revalidate, afterDelete } = revalidateHooks(["articles:all"]);
+const { afterChange: revalidate, afterDelete } = revalidateArticleHooks(["articles:all"]);
 const localeOptions = LOCALE_CODES.map((code) => ({ label: LOCALE_LABELS[code], value: code }));
 
 /** Relationship value → id (Payload hands us either the id or the populated doc). */

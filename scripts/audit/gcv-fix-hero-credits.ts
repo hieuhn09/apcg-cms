@@ -100,6 +100,7 @@ async function main() {
           id: hero.id,
           data: { credit: creditText },
           overrideAccess: true,
+          context: { disableRevalidate: true },
         });
         const nextChildren = children.filter((_, i) => i !== creditIndex);
         await payload.update({
@@ -115,6 +116,7 @@ async function main() {
           id: hero.id,
           data: { credit: null },
           overrideAccess: true,
+          context: { disableRevalidate: true },
         });
         changed++;
       }

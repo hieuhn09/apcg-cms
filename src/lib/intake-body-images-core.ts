@@ -279,7 +279,9 @@ export function payloadBodyImagesDeps(payload: Payload, tenantId: Id, tenantSlug
       return d ? { id: d.id, alt: d.alt ?? null, credit: d.credit ?? null } : null;
     },
     update: async (id, data) => {
-      await scopedUpdate({ payload, collection: "media", tenantId, id, data });
+      // E19: inside intake; the article's own webhook refreshes the page. Without the flag every
+      // reuse-fill would send a tenant-wide media text flush (media-text-revalidate).
+      await scopedUpdate({ payload, collection: "media", tenantId, id, data, context: { disableRevalidate: true } });
     },
     upload: (img, o) =>
       uploadBodyImageMedia(

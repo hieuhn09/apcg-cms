@@ -7,6 +7,7 @@ import {
   verifyClientUpload,
 } from "@/lib/upload-integrity";
 import { mediaFocalRevalidate } from "@/hooks/media-focal-revalidate";
+import { mediaTextRevalidate } from "@/hooks/media-text-revalidate";
 
 /**
  * Media — per-tenant uploads. The `tenant` field is added by the multi-tenant
@@ -47,7 +48,8 @@ export const Media: CollectionConfig = {
     beforeChange: [rememberSignedFilename],
     // mediaFocalRevalidate (10-11-26): refresh the reader ONLY on a real focal change of a tenant in
     // HUB_FOCAL_TENANTS; never throws (see the hook file).
-    afterChange: [verifyClientUpload, mediaFocalRevalidate],
+    // mediaTextRevalidate (10-12-26, R3): alt/caption/credit edit -> {tags:["articles:all"]}, no slug.
+    afterChange: [verifyClientUpload, mediaFocalRevalidate, mediaTextRevalidate],
   },
   upload: {
     mimeTypes: ["image/*"],
