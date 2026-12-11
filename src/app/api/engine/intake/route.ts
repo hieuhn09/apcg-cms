@@ -42,14 +42,13 @@ import { authenticateEngine } from "@/lib/engine-auth";
 import { scopedCreate, scopedUpdate, scopedFind } from "@/lib/scoped";
 import { toContentTypeValue, isEngineBlockedPillar, isEngineDailyBriefException, normalizeEngineBlockedSlug } from "@/lib/constants";
 import { featureEnabled } from "@/lib/tenant";
-import { markdownToLexical } from "@/lib/markdown";
 import { logActivity } from "@/lib/activity";
 import { json, slugify, isNonEmptyString } from "@/lib/http";
 import { checkIntakeSingleHome, isSingleHomeRuleError, humanErrorMessage } from "@/lib/single-home-pillars";
 import { parseImageCaption, parseIntakeHeroFocal } from "@/lib/intake-hero-caption";
 import { uploadHeroLenient } from "@/lib/engine-hero-upload";
-import { parseIntakeBodyImages, type IntakeBodyImage } from "@/lib/intake-body-images";
-import { applyIntakeBodyImages, bodyImagesResponse, type BodyImagesSummary } from "@/lib/intake-body-images-core";
+import { parseIntakeBodyImagesIndexed, type IndexedIntakeBodyImage } from "@/lib/intake-body-images";
+import { applyIntakeBody, bodyImagesResponse, type BodyImagesSummary } from "@/lib/intake-body-images-core";
 
 // Same ceiling as the engine hero route; the body-image step stays under a 12 s budget.
 export const maxDuration = 60;
@@ -80,7 +79,7 @@ interface IntakeBody {
   imageCaption?: unknown;
   /** Optional hero focal point `{x, y}` (0-100 ints), create-only; invalid ⇒ ignored. */
   heroFocal?: unknown;
-  /** Optional body images `[{url, credit, alt}]` (≤ 7), per-tenant switch; see intake-body-images-core.ts. */
+  /** Optional body images `[{url, credit, alt}]` (≤ 7), per-tenant switch; a standalone `![](body-image:N)` line in body_markdown places item N (1-based raw index) there. See intake-body-images-core.ts. */
   bodyImages?: unknown;
   byline?: unknown;
   contentType?: unknown;
@@ -161,7 +160,7 @@ export async function POST(request: Request): Promise<Response> {
   const imageCredit = isNonEmptyString(body.imageCredit) ? body.imageCredit.trim() : null;
   const imageCaption = parseImageCaption(body.imageCaption);
   const heroFocal = parseIntakeHeroFocal(body.heroFocal);
-  const bodyImages = parseIntakeBodyImages(body.bodyImages);
+  const bodyImages = parseIntakeBodyImagesIndexed(body.bodyImages);
   const provenance = body.sourceProvenance ?? {};
   const sourceUrl = isNonEmptyString(provenance.url) ? provenance.url : null;
   const sourceName = isNonEmptyString(provenance.name) ? provenance.name : null;
@@ -237,10 +236,10 @@ export async function POST(request: Request): Promise<Response> {
     // Never fall back to the source publication's name as a photo credit (GCV audit item 1).
     if (heroImageUrl) heroImageId = await uploadHeroLenient(payload, tenant.id, heroImageUrl, titleStr, slug, imageCredit, imageCaption, heroFocal ? { focal: heroFocal } : {});
 
-    const lexicalBody0 = await markdownToLexical(payload, bodyMarkdownStr);
-    // Optional body images (OFF unless the tenant is switched on; never throws).
-    const bodyImagesStep = await applyIntakeBodyImages({ payload, tenantId: tenant.id, tenantSlug: String(tenant.slug ?? ""), body: lexicalBody0, images: bodyImages });
-    const lexicalBody = bodyImagesStep.body as typeof lexicalBody0;
+    // Body Markdown → Lexical + optional body images (OFF unless the tenant is switched on):
+    // `body-image:N` markers placed inline, else the old placement rule. Image problems never
+    // throw; a plain-conversion error still does (500, as before).
+    const bodyStep = await applyIntakeBody({ payload, tenantId: tenant.id, tenantSlug: String(tenant.slug ?? ""), markdown: bodyMarkdownStr, images: bodyImages });
 
     // Per-tenant publish authority. Default OFF (the brief's "human owns
     // publish"); tenants migrating off a source site that auto-published keep
@@ -266,7 +265,7 @@ export async function POST(request: Request): Promise<Response> {
         slug,
         dek,
         takeaways,
-        body: lexicalBody,
+        body: bodyStep.body,
         pillar: pillarId,
         subSection: subSectionId,
         secondarySections,
@@ -277,7 +276,7 @@ export async function POST(request: Request): Promise<Response> {
         author: authorId,
         heroImage: heroImageId,
         publishedAt,
-        readMin: estimateReadMin(bodyMarkdownStr),
+        readMin: estimateReadMin(bodyStep.text),
         version: 1,
         engineDraftId: engineDraftId ?? undefined,
         engineSourceUrl: sourceUrl ?? undefined,
@@ -286,12 +285,12 @@ export async function POST(request: Request): Promise<Response> {
     });
 
     const id = (created as { id: number | string }).id;
-    await logActivity({ payload, eventType: "engine_write_accepted", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, targetCollection: "articles", targetId: id, toStatus: landedStatus, ...(bodyImagesStep.summary ? { detail: { bodyImages: bodyImagesStep.summary } } : {}) });
+    await logActivity({ payload, eventType: "engine_write_accepted", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, targetCollection: "articles", targetId: id, toStatus: landedStatus, ...(bodyStep.summary ? { detail: { bodyImages: bodyStep.summary } } : {}) });
     // `id` duplicates `articleId`: the live engine clients read `id` (or
     // `doc.id`) off the response to store cmsPostId. Dropping it would silently
     // break the engine's article↔CMS link on cutover.
     // `bodyImages` (counts + reason codes, no URL) only when the step ran: off ⇒ byte-identical.
-    return json({ ok: true, id, articleId: id, status: landedStatus, engineDraftId, ...(bodyImagesStep.summary ? { bodyImages: bodyImagesResponse(bodyImagesStep.summary) } : {}) }, 201);
+    return json({ ok: true, id, articleId: id, status: landedStatus, engineDraftId, ...(bodyStep.summary ? { bodyImages: bodyImagesResponse(bodyStep.summary) } : {}) }, 201);
   } catch (err) {
     // A single-home rule rejection from the hook (defence in depth) is a
     // terminal 422, not a retryable 500. Every other error keeps its behaviour.
@@ -319,7 +318,7 @@ async function refreshExisting(args: {
   sourceUrl: string | null;
   sourceName: string | null;
   expectedVersion: number | null;
-  bodyImages: IntakeBodyImage[];
+  bodyImages: IndexedIntakeBodyImage[];
 }): Promise<Response> {
   const { payload, tenant, engine, existing, titleStr, dek, bodyMarkdownStr, takeaways, sourceUrl, sourceName, expectedVersion, bodyImages } = args;
   const articleId = existing.id as number | string;
@@ -354,10 +353,15 @@ async function refreshExisting(args: {
       ? (existing.lockedFields as { field?: string }[]).map((f) => f.field).filter(Boolean)
       : [],
   );
+  // The body lock is decided BEFORE any image work: a locked body is neither converted nor
+  // fetched for (plan D4 exit (c)). Image problems never throw.
+  const bodyStep = locked.has("body")
+    ? null
+    : await applyIntakeBody({ payload, tenantId: tenant.id, tenantSlug: String(tenant.slug ?? ""), markdown: bodyMarkdownStr, images: bodyImages });
   const candidates: Record<string, unknown> = {
     title: titleStr,
     dek,
-    body: await markdownToLexical(payload, bodyMarkdownStr),
+    body: bodyStep?.body ?? null,
     takeaways,
     engineSourceUrl: sourceUrl ?? undefined,
     engineSourceName: sourceName ?? undefined,
@@ -375,13 +379,7 @@ async function refreshExisting(args: {
     data[field] = value;
   }
 
-  // Body images run only when the body is written (not locked), after every gate above.
-  let bodyImagesSummary: BodyImagesSummary | null = null;
-  if ("body" in data) {
-    const step = await applyIntakeBodyImages({ payload, tenantId: tenant.id, tenantSlug: String(tenant.slug ?? ""), body: data.body, images: bodyImages });
-    data.body = step.body;
-    bodyImagesSummary = step.summary;
-  }
+  const bodyImagesSummary: BodyImagesSummary | null = bodyStep?.summary ?? null;
 
   await scopedUpdate({
     payload,

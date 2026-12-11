@@ -38,11 +38,22 @@ function str(v: unknown, max: number): string | null {
   return t !== "" && t.length <= max ? t : null;
 }
 
+/** A kept item plus its index in the request's RAW `bodyImages` array (a marker `body-image:N` names rawIndex N-1). */
+export interface IndexedIntakeBodyImage extends IntakeBodyImage {
+  rawIndex: number;
+}
+
 export function parseIntakeBodyImages(value: unknown): IntakeBodyImage[] {
+  return parseIntakeBodyImagesIndexed(value).map(({ url, credit, alt }) => ({ url, credit, alt }));
+}
+
+/** Same rules as `parseIntakeBodyImages`; each kept item also carries its raw index. */
+export function parseIntakeBodyImagesIndexed(value: unknown): IndexedIntakeBodyImage[] {
   if (!Array.isArray(value)) return [];
-  const out: IntakeBodyImage[] = [];
+  const out: IndexedIntakeBodyImage[] = [];
   const seen = new Set<string>();
-  for (const item of value) {
+  for (let rawIndex = 0; rawIndex < value.length; rawIndex++) {
+    const item: unknown = value[rawIndex];
     if (out.length >= BODY_IMAGES_MAX) break;
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const o = item as Record<string, unknown>;
@@ -59,7 +70,7 @@ export function parseIntakeBodyImages(value: unknown): IntakeBodyImage[] {
     if (proto !== "https:" && proto !== "http:") continue;
     if (seen.has(url)) continue;
     seen.add(url);
-    out.push({ url, credit, alt });
+    out.push({ url, credit, alt, rawIndex });
   }
   return out;
 }
