@@ -28,6 +28,7 @@ import sharp from "sharp";
 import type { Payload } from "payload";
 import { scopedCreate } from "@/lib/scoped";
 import { buildHeroMediaData } from "@/lib/intake-hero-caption";
+import { bodyImageMediaData } from "@/lib/intake-body-images";
 import type { HubHeroFocal } from "@/lib/hub-hero-focal-pure";
 import { isBlockedAddress, sniffImageType } from "@/lib/engine-hero-replace-pure";
 import { maxPixelsFor } from "@/lib/hub-direct-upload-pure";
@@ -224,18 +225,20 @@ export interface BodyImageUploadArgs {
   url: string;
   alt: string;
   credit: string;
+  /** Optional figure caption (absent ⇒ no `caption` key, data byte-identical to before). */
+  caption?: string;
 }
 
 /**
  * Intake body image (wad-multi-image P1): same strict fetch as the hero, Media data
- * `{alt, credit, prefix}` only (no caption, no focal). The caller validates the URL
- * (`validateHeroFetchUrl`) and the host allow-list first.
+ * `{alt, credit, prefix}` plus `caption` only when one was sent (`bodyImageMediaData`; no
+ * focal). The caller validates the URL (`validateHeroFetchUrl`) and the host allow-list first.
  */
 export async function uploadBodyImageMedia(payload: Payload, a: BodyImageUploadArgs, o: HeroUploadOptions, deps: HeroUploadDeps = {}): Promise<HeroUploadResult> {
   const got = await fetchStrictImage(a.url, o, deps);
   if (!got.ok) return got;
   const name = o.filenameFor(got.mimetype.split("/")[1] || "jpg");
-  return createMediaFromBuffer(payload, a.tenantId, { alt: a.alt, credit: a.credit, prefix: a.prefix }, got.buffer, got.mimetype, name, "body-images");
+  return createMediaFromBuffer(payload, a.tenantId, bodyImageMediaData(a), got.buffer, got.mimetype, name, "body-images");
 }
 
 /** The intake create-path behaviour, byte for byte (see the header). */

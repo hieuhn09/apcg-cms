@@ -10,11 +10,11 @@
  *   its list is empty).
  *
  * Per image (array order, ≤ 3 in flight, k = every image received, max 7; since 07-12-26 none is trimmed: extra images go to the tail gallery, see intake-body-images-place.ts): reuse an existing
- * `bodyimg-<sha256>.<ext>` Media of the tenant (no fetch; only an EMPTY alt/credit is
- * filled, a non-empty value edited in /admin is kept), else validate the URL (https, no
+ * `bodyimg-<sha256>.<ext>` Media of the tenant (no fetch; only an EMPTY alt/credit/caption
+ * is filled, a non-empty value edited in /admin is kept), else validate the URL (https, no
  * userinfo, no explicit port other than 443, exact host list, no internal/private host),
  * fetch strictly (5 MB, jpeg/png/webp, sniff, 16 MP) and create the Media with
- * `{alt, credit, prefix: tenant slug}`. A returned filename that differs from the requested
+ * `{alt, credit, prefix: tenant slug}` plus `caption` when the request sent one. A returned filename that differs from the requested
  * one means Payload renamed it (`-N`): recorded as `renamed`, the id is still used.
  * Upload node ids are keyed on the INPUT index of the image (stable under partial failure).
  *
@@ -68,13 +68,14 @@ export interface FoundBodyMedia {
   id: Id;
   alt?: string | null;
   credit?: string | null;
+  caption?: string | null;
 }
 
 export interface BodyImagesDeps {
   /** Existing Media of the tenant whose filename is one of `names` (lowest id first). */
   find: (names: string[]) => Promise<FoundBodyMedia | null>;
-  /** Fill an empty alt and/or credit of a reused Media (never overwrites a non-empty value). */
-  update: (id: Id, data: { alt?: string; credit?: string }) => Promise<void>;
+  /** Fill an empty alt, credit and/or caption of a reused Media (never overwrites a non-empty value). */
+  update: (id: Id, data: { alt?: string; credit?: string; caption?: string }) => Promise<void>;
   /** Strict fetch + Media create. */
   upload: (img: IntakeBodyImage, o: { timeoutMs: number; allowLocal: boolean; filenameFor: (ext: string) => string }) => Promise<HeroUploadResult>;
   now?: () => number;
@@ -255,11 +256,12 @@ async function processOne(img: IntakeBodyImage, deps: BodyImagesDeps, hosts: str
 
 async function reuse(found: FoundBodyMedia, img: IntakeBodyImage, deps: BodyImagesDeps): Promise<Outcome> {
   let updated = false;
-  // Human edits in /admin win: only an empty alt/credit is filled.
-  const fill: { alt?: string; credit?: string } = {};
+  // Human edits in /admin win: only an empty alt/credit/caption is filled (a caption only when one was sent).
+  const fill: { alt?: string; credit?: string; caption?: string } = {};
   if (!(found.alt ?? "").trim()) fill.alt = img.alt;
   if (!(found.credit ?? "").trim()) fill.credit = img.credit;
-  if (fill.alt !== undefined || fill.credit !== undefined) {
+  if (img.caption !== undefined && !(found.caption ?? "").trim()) fill.caption = img.caption;
+  if (fill.alt !== undefined || fill.credit !== undefined || fill.caption !== undefined) {
     try {
       await deps.update(found.id, fill);
       updated = true;
@@ -275,16 +277,17 @@ export function payloadBodyImagesDeps(payload: Payload, tenantId: Id, tenantSlug
   return {
     find: async (names) => {
       const r = await scopedFind({ payload, collection: "media", tenantId, where: { filename: { in: names } }, sort: "id", limit: 1, depth: 0 });
-      const d = r.docs[0] as { id: Id; alt?: string | null; credit?: string | null } | undefined;
-      return d ? { id: d.id, alt: d.alt ?? null, credit: d.credit ?? null } : null;
+      const d = r.docs[0] as { id: Id; alt?: string | null; credit?: string | null; caption?: string | null } | undefined;
+      return d ? { id: d.id, alt: d.alt ?? null, credit: d.credit ?? null, caption: d.caption ?? null } : null;
     },
     update: async (id, data) => {
-      await scopedUpdate({ payload, collection: "media", tenantId, id, data });
+      // No Media webhook here: the intake's own article write right after posts `articles:all`.
+      await scopedUpdate({ payload, collection: "media", tenantId, id, data, context: { disableRevalidate: true } });
     },
     upload: (img, o) =>
       uploadBodyImageMedia(
         payload,
-        { tenantId, prefix: tenantSlug, url: img.url, alt: img.alt, credit: img.credit },
+        { tenantId, prefix: tenantSlug, url: img.url, alt: img.alt, credit: img.credit, ...(img.caption !== undefined ? { caption: img.caption } : {}) },
         { maxBytes: BODY_IMAGE_MAX_BYTES, allowedTypes: BODY_IMAGE_TYPES, timeoutMs: o.timeoutMs, sniff: true, allowLocal: o.allowLocal, filenameFor: o.filenameFor, maxPixels: () => BODY_IMAGE_MAX_PIXELS },
         fetchDeps,
       ),

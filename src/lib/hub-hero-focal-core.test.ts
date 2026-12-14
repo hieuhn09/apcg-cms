@@ -1,6 +1,6 @@
 /**
  * Hero focal point — the after-commit write through the REAL handlers (draft create / update,
- * live edit) and the guarded Media hook (content-engine plan hub-hero-focal-point_PLAN_10-11-26.md,
+ * live edit) (content-engine plan hub-hero-focal-point_PLAN_10-11-26.md,
  * P1.3–P1.5; validate C4, C10, C11, N8). FAKE Payload only: no database is ever reached.
  * `@payload-config` refuses to load without a DATABASE_URL, so a NON-ROUTABLE placeholder is set
  * below (port 1 on 127.0.0.1; `getPayload` is never called here).
@@ -18,14 +18,12 @@ type Doc = Record<string, unknown>;
 let handlers: typeof import("./hub-author-handlers");
 let live: typeof import("./hub-author-live-core");
 let core: typeof import("./hub-hero-focal-core");
-let hook: typeof import("../hooks/media-focal-revalidate");
 let CONFIG: Payload["config"];
 
 before(async () => {
   handlers = await import("./hub-author-handlers");
   live = await import("./hub-author-live-core");
   core = await import("./hub-hero-focal-core");
-  hook = await import("../hooks/media-focal-revalidate");
   CONFIG = (await (await import("../../payload.config")).default) as unknown as Payload["config"];
 });
 
@@ -434,52 +432,5 @@ describe("core helpers", () => {
   });
 });
 
-// ── The Media afterChange hook (P1.5) ────────────────────────────────────────
-
-describe("mediaFocalRevalidate", () => {
-  const run = async (a: { operation?: string; doc?: Doc; previousDoc?: Doc; context?: Doc; tenants?: string[]; slug?: string; findThrows?: boolean }) => {
-    const posts: Doc[] = [];
-    let tenantReads = 0;
-    const h = hook.makeMediaFocalRevalidate({
-      tenants: () => a.tenants ?? ["gtp"],
-      findTenant: async () => {
-        tenantReads++;
-        if (a.findThrows) throw new Error("db down");
-        return { id: 7, slug: a.slug ?? "gtp" } as never;
-      },
-      post: async (_p, t, body) => {
-        posts.push({ tenant: t?.slug, ...body });
-      },
-    });
-    const doc = a.doc ?? { id: 100, tenant: 7, focalX: 30, focalY: 70 };
-    const out = await h({
-      doc,
-      previousDoc: a.previousDoc ?? { id: 100, tenant: 7, focalX: 50, focalY: 50 },
-      operation: (a.operation ?? "update") as never,
-      req: { payload: { logger: { warn: () => {} } }, context: a.context ?? {} } as never,
-      collection: {} as never,
-      context: {} as never,
-      data: {} as never,
-    } as never);
-    return { out, doc, posts, tenantReads };
-  };
-  it("fires ONE articles:all webhook on a real focal change of an enabled tenant", async () => {
-    const r = await run({});
-    assert.deepEqual(r.posts, [{ tenant: "gtp", tags: ["articles:all"] }]);
-    assert.equal(r.out, r.doc);
-  });
-  it("silent on create, on no focal change (alt edit), on disableRevalidate", async () => {
-    assert.equal((await run({ operation: "create" })).posts.length, 0);
-    assert.equal((await run({ doc: { id: 1, tenant: 7, focalX: 50, focalY: 50, alt: "n" } })).posts.length, 0);
-    assert.equal((await run({ context: { disableRevalidate: true } })).posts.length, 0);
-  });
-  it("silent for a tenant outside HUB_FOCAL_TENANTS; empty switch ⇒ not even a tenant read", async () => {
-    assert.equal((await run({ slug: "gcv" })).posts.length, 0);
-    const off = await run({ tenants: [] });
-    assert.deepEqual([off.posts.length, off.tenantReads], [0, 0]);
-  });
-  it("never throws: a failing tenant read is swallowed and the doc returned", async () => {
-    const r = await run({ findThrows: true });
-    assert.deepEqual([r.posts.length, r.out === r.doc], [0, true]);
-  });
-});
+// The Media afterChange hook moved to src/hooks/media-revalidate.ts (14-12-26); its checks live in
+// src/hooks/media-revalidate.test.ts (npm run test:media-revalidate).

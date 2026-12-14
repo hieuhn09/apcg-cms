@@ -463,7 +463,7 @@ test("computeEditLive returns feature_disabled without any DB read when the swit
 });
 
 test("view=edit live block carries populated values and cms-media tokens when live editable", async () => {
-  const media = (id: number, tenant = 1) => ({ id, tenant, url: `/api/media/file/m${id}.png`, alt: `alt ${id}`, width: 10, height: 8, credit: id === 50 ? "Cr" : null, focalX: id === 50 ? 30 : 50, focalY: id === 50 ? 70 : 50 });
+  const media = (id: number, tenant = 1) => ({ id, tenant, url: `/api/media/file/m${id}.png`, alt: `alt ${id}`, width: 10, height: 8, credit: id === 50 ? "Cr" : "Photo: Body Co", caption: id === 51 ? "A body caption" : null, focalX: id === 50 ? 30 : 50, focalY: id === 50 ? 70 : 50 });
   const display: Doc = {
     pillar: { id: 11, slug: "p-main" }, subSection: { id: 21, slug: "s-a" }, tags: [{ id: 1, slug: "t-a" }], countries: [{ id: 2, slug: "vietnam" }], cities: [],
     author: { id: 3 }, coAuthors: [{ id: 4 }], heroImage: media(50), leadImageCaption: "Cap", sponsor: null, deepDive: true,
@@ -487,8 +487,10 @@ test("view=edit live block carries populated values and cms-media tokens when li
   assert.deepEqual([(y.hero as Doc).id, (y.hero as Doc).credit, (y.bodyMedia as Doc[]).map((m) => m.id)], [50, "Cr", [51]]);
   // Hero focal point (10-11-26, N4): the hero carries focalX / focalY; body media do not.
   assert.deepEqual([(y.hero as Doc).focalX, (y.hero as Doc).focalY], [30, 70]);
-  assert.deepEqual(Object.keys(y.hero as Doc), ["id", "url", "alt", "width", "height", "credit", "focalX", "focalY"]);
-  assert.deepEqual(Object.keys((y.bodyMedia as Doc[])[0]!), ["id", "url", "alt", "width", "height"]);
+  assert.deepEqual(Object.keys(y.hero as Doc), ["id", "url", "alt", "width", "height", "caption", "credit", "focalX", "focalY"]);
+  assert.deepEqual(Object.keys((y.bodyMedia as Doc[])[0]!), ["id", "url", "alt", "width", "height", "caption", "credit"]);
+  // 14-12-26: caption + credit ride along (the hub prints the website's figcaption line).
+  assert.deepEqual([(y.hero as Doc).caption, (y.bodyMedia as Doc[])[0]!.caption, (y.bodyMedia as Doc[])[0]!.credit], [null, "A body caption", "Photo: Body Co"]);
   // The display read is ONE non-draft read with the edit select (gate reads: full main + latest).
   const shown = articleReads(w).filter((r) => r.depth === 2);
   assert.deepEqual([shown.length, "draft" in shown[0]!, shown[0]!.locale, shown[0]!.select === sel.HUB_ARTICLE_EDIT_SELECT], [1, false, "en", true]);
@@ -815,4 +817,27 @@ test("loadHubArticleEdit: a published engine article gets a live block (editable
     if (prev === undefined) delete process.env.HUB_LIVE_EDIT_WIDE_TENANTS;
     else process.env.HUB_LIVE_EDIT_WIDE_TENANTS = prev;
   }
+});
+
+test("hubBodyMedia (14-12-26): own-tenant body media with caption + credit, distinct, tree order; > 30 ⇒ empty", async () => {
+  const m = (id: number, tenant = 1, extra: Doc = {}) => ({ id, tenant, url: `/api/media/file/b${id}.jpg`, alt: `alt ${id}`, width: 4, height: 3, ...extra });
+  const doc: Doc = {
+    body: lex(
+      para("A."),
+      up(61, m(61, 1, { caption: "The new terminal", credit: "Photo: Arch Co" })),
+      up(62, m(62, 2, { caption: "other tenant" })),
+      up(63, m(63)),
+      up(61, m(61, 1, { caption: "The new terminal", credit: "Photo: Arch Co" })),
+      up(64),
+    ),
+  };
+  const r = sel.hubBodyMedia(doc, 1);
+  assert.equal(r.tooMany, false);
+  assert.deepEqual(r.media, [
+    { id: 61, url: "/api/media/file/b61.jpg", alt: "alt 61", width: 4, height: 3, caption: "The new terminal", credit: "Photo: Arch Co" },
+    { id: 63, url: "/api/media/file/b63.jpg", alt: "alt 63", width: 4, height: 3, caption: null, credit: null },
+  ]);
+  const many = sel.hubBodyMedia({ body: lex(...Array.from({ length: 31 }, (_, i) => up(100 + i, m(100 + i)))) }, 1);
+  assert.deepEqual([many.tooMany, many.media.length], [true, 0]);
+  assert.deepEqual(sel.hubBodyMedia({ body: null }, 1), { media: [], tooMany: false });
 });
