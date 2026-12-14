@@ -1525,7 +1525,7 @@ const lx = {
 };
 
 const DETAIL_KEYS = [
-  "author", "bodyMarkdown", "bodyState", "coAuthors", "contentType", "dek", "heroImage", "id", "pillar", "publishedAt",
+  "author", "bodyMarkdown", "bodyMedia", "bodyState", "coAuthors", "contentType", "dek", "heroImage", "id", "pillar", "publishedAt",
   "readMin", "slug", "subSection", "tags", "takeaways", "tenant", "title", "updatedAt", "video", "views", "workflowStatus",
 ];
 
@@ -1613,7 +1613,7 @@ async function check4() {
     heroImage: { id: 8, url: "/u.png", alt: "alt", caption: null, credit: "c", tenant: { readTokens: "LEAK-media" } },
     body: { root: "LEAK-body" },
   } as Record<string, unknown>;
-  const s = sel.sanitizeHubArticleDetail(hostile, "dtw", { bodyMarkdown: "", bodyState: "empty" });
+  const s = sel.sanitizeHubArticleDetail(hostile, "dtw", { bodyMarkdown: "", bodyState: "empty", bodyMedia: [] });
   expect("AC6 unit sanitizer emits exactly the allowlisted keys", Object.keys(s).sort(), DETAIL_KEYS);
   expect("AC6 unit sanitizer output has no LEAK marker", JSON.stringify(s).includes("LEAK"), false);
   expect("AC6 unit takeaways split per line", s.takeaways, ["one", "two"]);

@@ -173,7 +173,8 @@ Optional `bodyImages: [{url, credit, alt}]` (max 7) on `POST /api/engine/intake`
 
 - **Gate:** tenant must be in `ENGINE_BODY_IMAGES_TENANTS` (default OFF; with the switch off, a request with or without the field is stored, answered and logged identically, no `detail.bodyImages`). `ENGINE_BODY_IMAGES_URL_HOSTS` is ONE exact-host list shared by every enabled tenant; an empty list fails closed (every image `invalid_url`) and logs one `[body-images] ... URL_HOSTS is empty` warning without any URL.
 - **Fetch:** `validateHeroFetchUrl` then the strict core: https only, explicit port other than 443 refused (body-images path only; exempt under the probe-only `ENGINE_BODY_IMAGES_ALLOW_LOCAL`), max 5 MB, jpeg/png/webp, max 16 MP (`BODY_IMAGE_MAX_PIXELS`), at most 3 fetches in flight and never more than k Media created per call.
-- **Media:** filename `bodyimg-<sha256(url) first 32 hex>.<ext>`, created with `{alt, credit, prefix: tenant.slug}` under the engine's `create_article` right (no separate `upload_media` check, unlike hero replace); looked up by exact filename so a retry or refresh reuses it; reuse fills only EMPTY alt/credit and never overwrites editor edits.
+- **Caption (14-12-26, content-engine plan `process/features/pr-intake/active/pr-body-image-captions_PLAN_14-12-26.md`):** optional per-item `caption` (string, whitespace collapsed, trimmed, ≤ 500 `BODY_IMAGE_CAPTION_MAX`; empty/non-string ⇒ no key; over the limit ⇒ the caption is dropped, the image kept, never a 400). Stored in `Media.caption` (default locale) on create; on reuse it fills only an EMPTY caption (a later engine/hub edit does not update an already reused Media: known gap). No caption sent ⇒ Media data byte-identical to before. The readers already print `{caption} Credit: …` from the populated Media. Hub reads: `editMedia` (`edit.hero`, `edit.bodyMedia`, `edit.live.*`) gains `caption` + `credit`; the default read gains `article.bodyMedia`. Rollout: Central ignores unknown keys, so either deploy order is safe; deploy apcg-cms first.
+- **Media:** filename `bodyimg-<sha256(url) first 32 hex>.<ext>`, created with `{alt, credit, prefix: tenant.slug}` (+ `caption` when sent) under the engine's `create_article` right (no separate `upload_media` check, unlike hero replace); looked up by exact filename so a retry or refresh reuses it; reuse fills only EMPTY alt/credit and never overwrites editor edits.
 - **Placement:** k = min(N, floor(M/2)) where M = plain paragraphs; `upload` nodes go after evenly spread plain paragraphs, never adjacent, never inside lists or quotes; node ids are keyed on the INPUT index so a partial failure does not shift ids; node `value` is the Media id, `fields: null`. Public API depth 2 populates `url`, `alt`, `credit`; wad-web renders a `<figure>` + credit per node.
 - **Create vs refresh:** create runs after `markdownToLexical`. Refresh runs after the locked-fields / 409 / 403 gates and ONLY when the body is being written; otherwise the stored body is untouched. Repeat refreshes are idempotent (same media ids, identical body JSON).
 - **Deadline and failure:** whole step races a 20 s hard deadline (`BODY_IMAGES_HARD_DEADLINE_MS`); past it the original body is kept and every image is reported `budget`. An orphan Media may remain after the deadline and is reused on the next refresh. Per-image failures drop only that image; the intake itself never fails because of images.
@@ -474,7 +475,9 @@ article in full for the hub's article view page. Read only; coexists with the CM
   `heroImage` and `video`. Emitted: id, tenant.slug, title, slug, dek, workflowStatus, publishedAt,
   updatedAt, contentType, readMin, takeaways (the textarea split per line), pillar/subSection/tags
   `{slug,title}`, author/coAuthors `{name,role}`, views (NULL stays null), heroImage
-  `{url,alt,caption,credit}`, video (`resolveArticleVideo`), bodyMarkdown, bodyState. Never:
+  `{url,alt,caption,credit}`, video (`resolveArticleVideo`), bodyMarkdown, bodyState, and (14-12-26,
+  additive) `bodyMedia: [{id,url,alt,width,height,caption,credit}]` (own-tenant body Upload media,
+  distinct, tree order, `[]` when > 30; same walker `hubBodyMedia` as `edit.bodyMedia`). Never:
   lastEngine, assignedTo, lastEditedBy, translationStatus, any Tenants/Users/ContentEngines field.
 - **Body → Markdown** (`src/lib/hub-article-markdown.ts`): `convertLexicalToMarkdown` with
   `editorConfigFactory.default({config})` (built once, failure not cached). `bodyState`:
@@ -782,8 +785,11 @@ Content-engine plan `process/features/apcg-hub/active/hub-hero-focal-point_PLAN_
   No ActivityLog row (the hub logs it). Request without `heroFocal` ⇒ unchanged behaviour.
 - Reads: `mediaResponseBody` (`/api/hub/media`, `register`) and `?view=edit` `edit.hero` (also `edit.live.hero`)
   add `focalX`/`focalY`; body media do not. The public API already returned `heroImage.focalX/focalY`.
-- Media hook `src/hooks/media-focal-revalidate.ts`: ONE signed `{tags:["articles:all"]}` webhook only on
-  `operation=update` + a real focal change + tenant ∈ `HUB_FOCAL_TENANTS`; never throws.
+- Media hook `src/hooks/media-revalidate.ts` (renamed from `media-focal-revalidate.ts` 14-12-26): ONE signed
+  `{tags:["articles:all"]}` webhook on `operation=update` + a real change of `focalX`, `focalY`, `caption`,
+  `credit` or `alt`, for EVERY tenant (the `HUB_FOCAL_TENANTS` gate on this hook is gone; it still gates the
+  hub's `heroFocal` write); `context.disableRevalidate` skips it (the intake body-image reuse update sets it,
+  the article write right after revalidates); never throws. Tests: `npm run test:media-revalidate`.
 - Env (Vercel apcg-cms, owner): `HUB_FOCAL_TENANTS` (CSV of CMS tenant slugs, exact match, read on every
   call, default OFF; plan: `gtp` right after the P1 deploy). Turn off: remove the slug from the hub's
   `HUB_FOCAL_PUBS` FIRST (else every hub save carrying `heroFocal` to an old CMS is a 400), then here; Redeploy.

@@ -101,7 +101,7 @@ Content-Type: application/json
 
 ```json
 "bodyImages": [
-  { "url": "https://<engine-storage-host>/…/1.jpg", "credit": "Photo by Jane Doe / Source", "alt": "Neutral description" }
+  { "url": "https://<engine-storage-host>/…/1.jpg", "credit": "Photo by Jane Doe / Source", "alt": "Neutral description", "caption": "Optional caption shown under the picture" }
 ]
 ```
 
@@ -109,7 +109,7 @@ Content-Type: application/json
   `ENGINE_BODY_IMAGES_URL_HOSTS` is non-empty (empty host list = fail-closed: nothing is
   looked up or fetched). Both are read on every call; change + Redeploy.
 - Item rules: `url` http(s) ≤ 2048 chars, `credit` ≤ 300, `alt` ≤ 200 (both trimmed,
-  non-empty). A malformed item is dropped on its own; duplicate URLs keep the first;
+  non-empty), optional `caption` ≤ 500. A malformed item is dropped on its own; duplicate URLs keep the first;
   more than 7 ⇒ the first 7. Never a 400.
 - `url` MUST be a stable public URL (no signed/expiring query): the dedupe key is
   sha256 of the trimmed URL string, so a different URL means a new Media.
@@ -120,10 +120,17 @@ Content-Type: application/json
   refused, 5 MB cap (streamed), only `image/jpeg`, `image/png`, `image/webp` (magic bytes
   checked; GIF/SVG refused), 16 MP pixel cap for every type (the hero keeps its own caps). Bytes are stored as received: Central
   does not re-encode, rotate or strip EXIF (the engine normalises before storing).
-- Media: tenant-scoped, `prefix` = tenant slug, `alt` + `credit` from the item, no
-  caption, filename `bodyimg-<sha256 32 hex>.<jpeg|png|webp>`. An existing Media with that
-  name is reused without a fetch; only an EMPTY `alt`/`credit` is filled from the item,
-  a non-empty value (e.g. edited in /admin) is never overwritten.
+- Optional `caption` per item (14-12-26): a string, whitespace collapsed and trimmed,
+  at most 500 characters. Empty or not a string ⇒ ignored. Over 500 ⇒ the caption is
+  dropped and the image is still placed (never a 400). The websites print it under the
+  picture as `{caption} Credit: …`.
+- Media: tenant-scoped, `prefix` = tenant slug, `alt` + `credit` (+ `caption` when sent)
+  from the item, filename `bodyimg-<sha256 32 hex>.<jpeg|png|webp>`. An existing Media with that
+  name is reused without a fetch; only an EMPTY `alt`/`credit`/`caption` is filled from the item,
+  a non-empty value (e.g. edited in /admin) is never overwritten. A caption changed later
+  by the engine therefore does not update an already reused Media: edit it in /admin.
+- Editing a Media's `caption`, `credit`, `alt` or focal point in /admin refreshes the
+  tenant's article pages (`articles:all` webhook, every tenant).
 - Body Media are created under the engine's `create_article` permission, exactly like
   the intake hero (no separate media permission). The host allow-list is ONE list
   shared by every enabled tenant.

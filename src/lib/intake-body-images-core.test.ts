@@ -24,7 +24,7 @@ before(async () => {
 });
 
 /** Counting fake deps (no SSRF path; used for gate / k / budget / concurrency logic). */
-function fakeDeps(o: { found?: Record<string, { id: number; alt?: string; credit?: string }>; fail?: Set<string>; delay?: number; rename?: boolean; updateThrows?: boolean } = {}) {
+function fakeDeps(o: { found?: Record<string, { id: number; alt?: string; credit?: string; caption?: string | null }>; fail?: Set<string>; delay?: number; rename?: boolean; updateThrows?: boolean } = {}) {
   const calls = { find: 0, update: 0, upload: 0, inFlight: 0, maxInFlight: 0, updates: [] as unknown[] };
   let nextId = 500;
   const deps: BodyImagesDeps = {
@@ -106,6 +106,28 @@ describe("runBodyImages happy path, reuse, k, concurrency", () => {
     assert.deepEqual(uploads(r.body), [9, 10, 11]);
     assert.equal(r.summary?.reused, 3);
     assert.equal(r.summary?.updated, 1);
+  });
+  it("should fill a reused Media's caption only when it is empty and one was sent (14-12-26)", async () => {
+    const withCap = (n: number, caption?: string): IntakeBodyImage => ({ ...img(n), ...(caption !== undefined ? { caption } : {}) });
+    const i1 = withCap(1, "Cap 1");
+    const i2 = withCap(2, "Cap 2");
+    const i3 = withCap(3);
+    const { deps, calls } = fakeDeps({ found: {
+      [bodyImageMediaNames(i1.url)[0]!]: { id: 9, alt: "A", credit: "C", caption: "" },
+      [bodyImageMediaNames(i2.url)[0]!]: { id: 10, alt: "A", credit: "C", caption: "Edited in admin" },
+      [bodyImageMediaNames(i3.url)[0]!]: { id: 11, alt: "A", credit: "C", caption: null },
+    } });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(6), images: [i1, i2, i3], deps, env: ENV });
+    assert.deepEqual(calls.updates, [[9, { caption: "Cap 1" }]], "a non-empty caption is kept; no caption sent ⇒ none written");
+    assert.equal(r.summary?.updated, 1);
+  });
+  it("should pass the caption to a new Media upload only when one was sent", async () => {
+    const seen: IntakeBodyImage[] = [];
+    const { deps } = fakeDeps();
+    const up = deps.upload;
+    deps.upload = async (i, o) => { seen.push(i); return up(i, o); };
+    await runBodyImages({ tenantSlug: "wad", body: body(6), images: [{ ...img(1), caption: "Cap" }, img(2)], deps, env: ENV });
+    assert.deepEqual(seen.map((i) => i.caption), ["Cap", undefined]);
   });
   it("update failure keeps the old id", async () => {
     const i1 = img(1);

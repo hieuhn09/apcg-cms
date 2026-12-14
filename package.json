@@ -22,6 +22,7 @@
     "test:hub-pressroom": "tsx --test src/lib/hub-pressroom.test.ts src/lib/hub-pin-exclusive.test.ts",
     "test:hub-delete": "tsx --test src/lib/hub-author-delete-core.test.ts",
     "test:hub-live": "tsx --test src/lib/hub-author-live-pure.test.ts src/lib/hub-author-live-core.test.ts src/hooks/caption-translation-outdated.test.ts",
+    "test:media-revalidate": "tsx --test src/hooks/media-revalidate.test.ts",
     "test:hub-focal": "tsx --test src/lib/hub-hero-focal-pure.test.ts src/lib/hub-hero-focal-core.test.ts",
     "test:apply-hero-focal": "tsx --test scripts/lib/apply-hero-focal.test.ts",
     "test:backfill-hero-from-body": "tsx --test scripts/lib/backfill-hero-from-body.test.ts",

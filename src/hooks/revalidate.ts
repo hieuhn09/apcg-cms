@@ -40,7 +40,7 @@ export function tenantTag(tenantSlug: string, tag: string): string {
   return `${tenantSlug}:${tag}`;
 }
 
-/** Exported 10-11-26 for the guarded Media focal hook (`src/hooks/media-focal-revalidate.ts`); unchanged. */
+/** Exported 10-11-26 for the Media hook (`src/hooks/media-revalidate.ts`, renamed 14-12-26); unchanged. */
 export async function postRevalidate(
   payload: Payload,
   tenant: TenantDoc | null,
