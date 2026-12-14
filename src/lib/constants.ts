@@ -254,6 +254,36 @@ export const SINGLE_HOME_PILLARS: Record<string, string[]> = {
   asn: ["press-room"],
 };
 
+// ── Engine press-release exception (PR lane, owner decision 14-12-26) ───────
+// Press releases written by the content engine's PR lane (packages sent by the
+// Email Engine) default to the tenant's Press Room. The engine block above
+// stays as it is; this is a NARROW carve-out read by the engine intake only
+// (the hub keeps `isHubBlockedPillar`, unchanged). Every condition must hold:
+//   - the body carries `pressRelease: true` (boolean true, nothing else),
+//   - `pillarSlug` is EXACTLY one of the tenant's SINGLE_HOME_PILLARS (its
+//     Press Room),
+//     so the single-home rules still apply after this gate (no sub-section, no
+//     secondary section, never `exclusive`: intake step 3c refuses them).
+// Other blocked pillars (GCV `exclusive`, AGR `course-reviews` / `rankings`,
+// ASN `columns`, ...) stay refused even with the flag. A tenant without a
+// single-home pillar (e.g. `aer`) has no exception at all.
+/**
+ * True when an engine intake request may write into the tenant's Press Room
+ * because it is a press release from the engine's PR lane. Pure; the intake
+ * calls it only after `isEngineBlockedPillar` returned true.
+ */
+export function isEnginePressReleaseException(
+  tenantSlug: string | undefined | null,
+  body: { pillarSlug?: unknown; pressRelease?: unknown },
+): boolean {
+  if (!tenantSlug || body.pressRelease !== true || typeof body.pillarSlug !== "string") return false;
+  // EXACT slug match, like `isSingleHomePillar`: a case/whitespace variant
+  // (` PRESSROOM `) is still blocked by the normalised engine gate but would
+  // not be seen as single-home by intake step 3c, so it must not pass here.
+  const pillarSlug = body.pillarSlug;
+  return (SINGLE_HOME_PILLARS[tenantSlug] ?? []).includes(pillarSlug);
+}
+
 // ── Top-level user role (global identity) ───────────────────────────────────
 // Tenant-scoped roles live on TenantMemberships, not here.
 export const USER_ROLES = ["systemAdmin", "standard"] as const;

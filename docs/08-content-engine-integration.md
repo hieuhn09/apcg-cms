@@ -172,6 +172,23 @@ Content-Type: application/json
 | 422 | `{ ok:false, status:"unprocessable", reason:"pillar rule: \"<slug>\" is a single-home pillar: …" }` | single-home pillar rule (`SINGLE_HOME_PILLARS`, BriefAsia `pressroom`, GCV `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost `gtp` `press-room`, VowAsia `vowasia` `press-room`, AsiaGolfReview `agr` `press-room` and AsiaMaterialsBrief `amb` `press-room`; gtp `events-awards` is not single-home): a Pressroom item may carry no other `sections[]` entry (an entry equal to the primary is ignored; for a single-home primary an unknown slug is refused too), no `subSectionSlug` / `subSectionSlugs[]` / `secondarySubSections`; and no article may list `pressroom` in `sections[]` (case/whitespace-insensitive). Checked before the idempotency lookup, so it applies to create AND refresh; logged as `integration_error`. Terminal: fix the payload, do not retry. `secondaryPillarSlugs` is never checked (ignored by intake) |
 | 5xx | `{ ok:false, status:"error" }` | transient — safe to retry |
 
+**Press-release exception (PR lane, owner decision 14-12-26).** Press releases that the
+content engine's PR lane writes (packages from the Email Engine) default to the tenant's Press
+Room. The engine may write that otherwise engine-blocked pillar ONLY when the body carries
+`pressRelease: true` (boolean `true`, nothing else) AND `pillarSlug` is EXACTLY the tenant's
+single-home pillar (`SINGLE_HOME_PILLARS`: `pressroom` for brief-asia, gcv, wad, dtw, abb;
+`press-room` for gtp, vowasia, agr, amb, asn). The single-home rules still apply after the
+gate (no `sections[]` entry other than the primary, no sub-section, no `secondarySubSections`:
+422 `pillar rule: ...`). Every other engine-blocked pillar (GCV `exclusive`, AGR
+`course-reviews` / `rankings`, ASN `columns` / `explainers` / `the-brief` outside the daily brief,
+VowAsia `real-weddings` / `directory`, AER) stays 422 even with the flag; a tenant without a
+single-home pillar has no exception. `pressRelease` is ignored for every other pillar. Refresh
+never changes the pillar of an existing article, so an editor who moved a press release to
+another section keeps it there (and a human-edited article answers 409 anyway). Code:
+`isEnginePressReleaseException` in `src/lib/constants.ts`; test `npm run test:engine-press`.
+Rollout: deploy Central BEFORE the content engine starts sending `pressRelease` (an older
+Central answers 422 `pillar not writable by engine: pressroom`).
+
 ### GlobalTravelPost (`gtp`) notes
 
 - Tenant slug / `publicationId` `gtp`. Engine-writable pillars: `news`, `destinations`,

@@ -19,6 +19,10 @@
  *   - `subSectionSlugs[]` (WTB) — fallback list for the primary sub-pillar; the
  *     first entry belonging to the primary pillar wins, the rest are dropped.
  *   - `citySlugs[]` (WTB) — resolved to the `cities` relationship, lenient.
+ *   - `pressRelease: true` (PR lane, 14-12-26) — marks a press release from the
+ *     engine's PR lane; only then may `pillarSlug` be the tenant's Press Room
+ *     (its single-home pillar), which is otherwise engine-blocked. Ignored
+ *     for every other pillar.
  *   - `secondaryPillarSlugs[]` (WTB) — accepted and DELIBERATELY IGNORED. WTB
  *     feedback round 2 (m01) settled that an article has exactly one pillar;
  *     honouring these would re-introduce the "one article in two pillars" bug
@@ -40,7 +44,7 @@ import { getPayload } from "payload";
 import config from "@payload-config";
 import { authenticateEngine } from "@/lib/engine-auth";
 import { scopedCreate, scopedUpdate, scopedFind } from "@/lib/scoped";
-import { toContentTypeValue, isEngineBlockedPillar, isEngineDailyBriefException, normalizeEngineBlockedSlug } from "@/lib/constants";
+import { toContentTypeValue, isEngineBlockedPillar, isEngineDailyBriefException, isEnginePressReleaseException, normalizeEngineBlockedSlug } from "@/lib/constants";
 import { featureEnabled } from "@/lib/tenant";
 import { logActivity } from "@/lib/activity";
 import { json, slugify, isNonEmptyString } from "@/lib/http";
@@ -83,6 +87,8 @@ interface IntakeBody {
   bodyImages?: unknown;
   byline?: unknown;
   contentType?: unknown;
+  /** `true` only for a press release from the engine's PR lane: lets the engine write into the tenant's Press Room (see `isEnginePressReleaseException`). Anything else is ignored. */
+  pressRelease?: unknown;
   slug?: unknown;
   sections?: unknown;
   subSectionSlug?: unknown;
@@ -177,9 +183,13 @@ export async function POST(request: Request): Promise<Response> {
   // BriefAsia's `Articles.exclusive` disclosure boolean.
   // The compare is case/whitespace-insensitive (` PRESSROOM ` is blocked too);
   // the reason prints the normalised slug.
-  // Single carve-out: the tenant's engine daily brief (asn `the-brief`, D13,
-  // see `isEngineDailyBriefException`); every other blocked write stays 422.
-  if (isEngineBlockedPillar(tenant.slug as string | undefined, pillarSlugStr) && !isEngineDailyBriefException(tenant.slug as string | undefined, body)) {
+  // Two narrow carve-outs: the tenant's engine daily brief (asn `the-brief`,
+  // D13, see `isEngineDailyBriefException`) and a PR-lane press release into
+  // the tenant's own Press Room (`pressRelease: true` + a single-home pillar,
+  // owner decision 14-12-26, see `isEnginePressReleaseException`; step 3c
+  // below still applies the single-home rules). Every other blocked write
+  // stays 422.
+  if (isEngineBlockedPillar(tenant.slug as string | undefined, pillarSlugStr) && !isEngineDailyBriefException(tenant.slug as string | undefined, body) && !isEnginePressReleaseException(tenant.slug as string | undefined, body)) {
     const blockedReason = `pillar not writable by engine: ${normalizeEngineBlockedSlug(pillarSlugStr)}`;
     await logActivity({ payload, eventType: "integration_error", tenantId: tenant.id, actorType: "engine", actorEngineId: engine.id, detail: { reason: blockedReason } });
     return json({ ok: false, status: "unprocessable", reason: blockedReason }, 422);
