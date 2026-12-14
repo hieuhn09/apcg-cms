@@ -892,6 +892,16 @@ since 20-10-26; tenants not listed are unaffected. Pressroom articles are create
 `autoPublishEngineDrafts`-for-Pressroom concern are moot. Rollback: remove the `brief-asia` entry (engine
 writes re-enabled; the single-home rule still applies). Only `engine/intake` takes a pillar from an engine actor.
 
+**Press-release exception (14-12-26, branch `claude/pr-pressroom-default`, NOT merged).** The owner reversed
+"Pressroom takes no content-engine articles" for ONE source: press releases from the content engine's PR lane
+(Email Engine packages) default to the tenant's Press Room. `isEnginePressReleaseException` (`src/lib/constants.ts`,
+next to `SINGLE_HOME_PILLARS`) opens gate 3b only when the body has `pressRelease === true` AND `pillarSlug` is
+EXACTLY one of the tenant's `SINGLE_HOME_PILLARS` (no second list). Gate 3c (single-home) still runs after it, so
+sub-sections / secondary sections on the Press Room stay 422. Other blocked pillars (GCV `exclusive`, AGR, ASN,
+VowAsia, AER) are unaffected; the hub gate (`isHubBlockedPillar`) is unchanged. Refresh never writes the pillar,
+so an editor's later section change sticks. Test `npm run test:engine-press` (27). Rollout: Central first, then the
+content engine (an older Central answers 422).
+
 **`POST /api/engine/translation` is NOT gated (owner decision 2026-10-05: keep).** It takes no pillar, so it can
 still write translated text onto an EXISTING brief-asia Pressroom article.
 
