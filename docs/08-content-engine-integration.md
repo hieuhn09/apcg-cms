@@ -165,6 +165,7 @@ Content-Type: application/json
 | 200 | `{ ok:true, articleId, status:"refreshed", skippedLockedFields }` | engine-owned draft refreshed |
 | 409 | `{ ok:false, status:"conflict", reason:"human_edited_content_not_overwritten", articleId }` | a human edited it — not overwritten |
 | 409 | `{ ok:false, status:"conflict", reason:"version_mismatch", currentVersion }` | `expectedVersion` stale |
+| 400 | `{ ok:false, status:"bad_request", reason:"missing byline (required author)" }` | create path only: `byline` absent, empty or blank. The one exception is a press release under the press-release exception below (`pressRelease: true` + the tenant's Press Room), which is created with no author. Other 400s: `invalid JSON body`, `missing: <fields>`, `could not derive slug` |
 | 401 | `{ ok:false, status:"unauthorized" }` | bad/suspended token |
 | 403 | `{ ok:false, status:"forbidden", reason }` | tenant/action not allowed |
 | 422 | `{ ok:false, status:"unprocessable", reason }` | feature disabled / unknown pillar |
@@ -188,6 +189,23 @@ another section keeps it there (and a human-edited article answers 409 anyway). 
 `isEnginePressReleaseException` in `src/lib/constants.ts`; test `npm run test:engine-press`.
 Rollout: deploy Central BEFORE the content engine starts sending `pressRelease` (an older
 Central answers 422 `pillar not writable by engine: pressroom`).
+
+**Press releases have no author (owner decision 15-12-26).** A press release filed under the
+exception above may come with an empty `byline` (absent, `""`, blank or not a string). It is
+then created with NO author: Central looks up and creates no author record, and the public
+API returns `"author": null`. The Articles author rule already makes the author optional for a
+single-home (Press Room) primary pillar, so the article saves and publishes as usual; moving
+it later to an ordinary section requires an author again. A press release that DOES carry a
+non-empty `byline` keeps the old behaviour (author matched by exact name, else created). Every
+other engine create with an empty byline still answers 400 `missing byline (required author)`,
+including an ordinary pillar sent with `pressRelease: true`. Refresh never reads the byline
+and never changes the author. Code: `engineIntakeAuthorStep` in
+`src/lib/engine-intake-author.ts` (it reuses `isEnginePressReleaseException`, no second copy
+of the rule); test `npm run test:engine-press`. Rollout: deploy Central BEFORE the content
+engine stops sending a byline for press releases (an older Central answers 400 and the
+article ends in `publish_failed`). Each website must render a Press Room article with
+`author: null` (Central sends `null`, never a placeholder name); check the web apps before
+the engine change goes live.
 
 ### GlobalTravelPost (`gtp`) notes
 
