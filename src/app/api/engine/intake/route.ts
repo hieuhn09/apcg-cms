@@ -22,7 +22,9 @@
  *   - `pressRelease: true` (PR lane, 14-12-26) — marks a press release from the
  *     engine's PR lane; only then may `pillarSlug` be the tenant's Press Room
  *     (its single-home pillar), which is otherwise engine-blocked. Ignored
- *     for every other pillar.
+ *     for every other pillar. Such a press release may also come with an empty
+ *     `byline` (15-12-26): it is then created with NO author. Every other
+ *     create still needs a byline (400).
  *   - `secondaryPillarSlugs[]` (WTB) — accepted and DELIBERATELY IGNORED. WTB
  *     feedback round 2 (m01) settled that an article has exactly one pillar;
  *     honouring these would re-introduce the "one article in two pillars" bug
@@ -53,6 +55,7 @@ import { parseImageCaption, parseIntakeHeroFocal } from "@/lib/intake-hero-capti
 import { uploadHeroLenient } from "@/lib/engine-hero-upload";
 import { parseIntakeBodyImagesIndexed, type IndexedIntakeBodyImage } from "@/lib/intake-body-images";
 import { applyIntakeBody, bodyImagesResponse, type BodyImagesSummary } from "@/lib/intake-body-images-core";
+import { engineIntakeAuthorStep } from "@/lib/engine-intake-author";
 
 // Same ceiling as the engine hero route; the body-image step stays under a 12 s budget.
 export const maxDuration = 60;
@@ -239,8 +242,12 @@ export async function POST(request: Request): Promise<Response> {
       payload.logger.info(`[intake] ignoring secondaryPillarSlugs (one pillar per article): ${ignoredPillars.join(", ")}`);
     }
 
-    if (!byline) return json({ ok: false, status: "bad_request", reason: "missing byline (required author)" }, 400);
-    const authorId = await resolveOrCreateAuthor(payload, tenant.id, byline, tenant.timezone as string | undefined);
+    // Author: a non-empty byline is matched or created; an empty one is allowed only
+    // for a press release under the press-release exception (no author at all, owner
+    // decision 15-12-26); every other empty byline stays 400 (engine-intake-author.ts).
+    const authorStep = engineIntakeAuthorStep(tenant.slug as string | undefined, body, byline);
+    if (authorStep.kind === "refuse") return json({ ok: false, status: "bad_request", reason: authorStep.reason }, 400);
+    const authorId = authorStep.kind === "resolve" ? await resolveOrCreateAuthor(payload, tenant.id, authorStep.byline, tenant.timezone as string | undefined) : undefined;
 
     let heroImageId: number | string | undefined;
     // Never fall back to the source publication's name as a photo credit (GCV audit item 1).

@@ -902,6 +902,26 @@ VowAsia, AER) are unaffected; the hub gate (`isHubBlockedPillar`) is unchanged. 
 so an editor's later section change sticks. Test `npm run test:engine-press` (27). Rollout: Central first, then the
 content engine (an older Central answers 422).
 
+**Press releases have no author (15-12-26, branch `claude/pr-press-room-no-author`, NOT merged; the exception above
+is on `main` via PR #90, merge `c6fc699`).** Owner rule: a PR article needs no author and normally never has one. On
+the intake CREATE path, `engineIntakeAuthorStep` (`src/lib/engine-intake-author.ts`, called where the old
+`if (!byline) … 400` sat) answers `resolve` for any non-empty byline (match or create the author, unchanged), `none`
+for an empty byline when `isEnginePressReleaseException` holds (article created with `author` undefined ⇒ NULL; no
+author lookup or create), and `refuse` (400 `missing byline (required author)`, same text) for every other empty
+byline, incl. an ordinary pillar with `pressRelease: true` and the asn daily brief. The save is accepted by the
+existing `articleAuthorValidate` (single-home primary ⇒ author optional); nothing else on the save path reads
+`author` (hooks `syncNativePublish`/`syncNativeUnpublish`/`enforceStatusAuthority`/`singleHomePillar`/
+`articleBookkeeping`/`revalidate`/`articleActivity`/`enqueueTranslations`, slug `uniqueWithinTenant`; no search
+plugin). `refreshExisting` never reads the byline or writes `author`. Null-author consumers checked: public
+one-article/list/refs/[module]/preview return the raw doc (no deref); hub list does not select `author`; hub detail
+`person()` and edit `idOf()` are null-safe; hub publish/schedule/live `checkPublishable` exempts single-home; Console
+list `author?.name ?? "—"`; Payload admin `defaultColumns` omit author. No migration (`articles.author_id` and
+`_articles_v.version_author_id` were always nullable). Tests: `test:engine-press` 54 (27 new in
+`engine-intake-author.test.ts`), `test:single-home` 391 (+1 engine-create case); an in-process probe on a disposable
+PG16 (real route handlers, not kept as a script) passed 26/26 after, 15/26 before (old route: 400). The web apps
+must render `author: null` on a Press Room article (checked separately). Rollout: Central first, then the engine
+stops sending a byline for press releases (an older Central answers 400).
+
 **`POST /api/engine/translation` is NOT gated (owner decision 2026-10-05: keep).** It takes no pillar, so it can
 still write translated text onto an EXISTING brief-asia Pressroom article.
 

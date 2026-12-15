@@ -457,6 +457,13 @@ describe("Articles author validate (optional only for single-home)", () => {
     assert.equal(await validate(null, opts(16)), REQ);
     assert.equal(await validate(5, opts(16)), true);
   });
+  it("an engine-created press release (create, author key absent) is accepted in each PR title's Pressroom (15-12-26)", async () => {
+    // Engine intake create: `author: undefined`, pillar in both data and siblingData, no originalDoc.
+    const create = (pillar: number) => ({ req: makeReq(), siblingData: { pillar }, data: { pillar }, originalDoc: undefined });
+    for (const pressroom of [10, 14, 12, 21]) assert.equal(await validate(undefined, create(pressroom)), true, `pillar ${pressroom}`);
+    // The same create on each title's ordinary pillar still needs an author.
+    for (const ordinary of [11, 13, 20, 22]) assert.equal(await validate(undefined, create(ordinary)), REQ, `pillar ${ordinary}`);
+  });
 });
 
 describe("secondary pillar filterOptions (UX only, fail open)", () => {
