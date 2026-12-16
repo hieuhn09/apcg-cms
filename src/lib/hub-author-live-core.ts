@@ -22,7 +22,8 @@
  *     → `expectedVersion` === main.version (409 version_conflict)
  *   → `buildDraftUpdateData` (the PATCH pipeline: round-trip ⇒ 422 body_not_editable,
  *     refs, merge rules, conversion + body media, the field map) → D5 (body images ⊆ the
- *     upload nodes already in the live body, else 422 `fields.bodyMarkdown: unknown_ref`)
+ *     upload nodes already in the live body, else 422 `fields.bodyMarkdown: unknown_ref`;
+ *     relaxed for a WIDE tenant that is also in `HUB_LIVE_BODY_MEDIA_NEW_TENANTS`, see below)
  *     → nothing changed ⇒ 200 `changed: []`, NO write → `checkPublishable` on the merged
  *     result (422 invalid)
  *   → `withHubArticleLock` (advisory lock, ONE transaction; busy ⇒ 503) and inside it:
@@ -48,6 +49,13 @@
  * main by a script / SQL with no new version) the write reverted that field and D12 rolled every edit
  * back (GCV article 9474). `liveBaseOverlay` pins those fields to main's value in the write data; they
  * are NOT in `changedColumns`, so D12 still verifies them.
+ *
+ * D5 relaxed (16-12-26, content-engine program published-body-images P3): a tenant that is wide AND in
+ * `HUB_LIVE_BODY_MEDIA_NEW_TENANTS` (default OFF, read on every call) may put a `cms-media:<id>` of a
+ * media that is NOT yet in the live body (add / replace an image). The id gates of
+ * `buildDraftUpdateData` still run BEFORE D5 and are unchanged: id ≤ int4 (`out_of_range`), ≤ 30
+ * distinct ids (`too_many`), media exists and belongs to THIS tenant (`unknown_ref`, `resolveBodyMedia`),
+ * and the rebuilt tree holds exactly the checked ids (`bodyMediaIdsMatch`). Any other tenant keeps D5.
  *
  * Hero focal point (10-11-26): `fields.heroFocal` is a live key on EVERY live tenant (never
  * media-locked); a focal-only edit takes the `changed: []` branch (no article write); the focal is
@@ -97,8 +105,10 @@ import {
   HUB_LIVE_EDITABLE_FLAGS,
   HUB_LIVE_FIELD_KEYS,
   HUB_LIVE_WIDE_FLAGS,
+  isLiveBodyMediaNewTenant,
   isLiveFieldKey,
   isLiveWideTenant,
+  liveBodyMediaNewTenants,
   liveEditTenants,
   liveGateReason,
   liveBaseOverlay,
@@ -264,6 +274,8 @@ export interface HubLiveDeps {
   liveTenants?: readonly string[];
   /** Wide scope (default: `liveWideTenants()` read from the env on this call). */
   wideTenants?: readonly string[];
+  /** D5 relaxed for wide tenants (default: `liveBodyMediaNewTenants()` read from the env on this call). */
+  bodyMediaNewTenants?: readonly string[];
   /** D15: called in the lock right before the write, after every read of gate 2. */
   beforeWrite?: () => Promise<void>;
   convert?: (payload: Payload, md: string) => Promise<ConvertResult>;
@@ -283,8 +295,9 @@ type GateFail = { ok: false; response: Response };
  * Gate 2 reads `main` via `findMain` OUTSIDE the transaction; that is correct ONLY because the
  * row lock (D16) is already held when gate 2 runs. Do not "fix" this by reading before the lock.
  * `wide`: the gate ignores hub authorship, so the `content-engines` lookup is skipped.
+ * Exported (16-12-26) for the live media-meta route (`hub-live-media-meta-core.ts`); behaviour unchanged.
  */
-async function readGate(
+export async function readGate(
   payload: Payload,
   articleId: number,
   tenant: { id: Id },
@@ -313,8 +326,13 @@ async function readGate(
 
 const versionOf = (d: Doc): number => (typeof d.version === "number" ? d.version : 0);
 
-/** D5: every `cms-media:<id>` of the new body must already be an upload node of the LIVE body. */
-export function liveBodyMediaAllowed(bodyMarkdown: string, liveBody: unknown): boolean {
+/**
+ * D5: every `cms-media:<id>` of the new body must already be an upload node of the LIVE body.
+ * `allowNew` (a wide tenant in `HUB_LIVE_BODY_MEDIA_NEW_TENANTS`) ⇒ always true: the id gates of
+ * `buildDraftUpdateData` (int4, ≤ 30, exists in THIS tenant, tree = checked ids) ran before.
+ */
+export function liveBodyMediaAllowed(bodyMarkdown: string, liveBody: unknown, allowNew = false): boolean {
+  if (allowNew) return true;
   const allowed = new Set(uploadIdsInTree(liveBody));
   return extractMediaIds(bodyMarkdown).every((i) => allowed.has(i));
 }
@@ -385,8 +403,10 @@ export async function handleHubLiveUpdateWith(
     if (!built.ok) return built.response;
     const { data, changed } = built;
 
-    // D5: no new image in a live body (kept for wide too; only the hero may be a new upload).
-    if (v.bodyMarkdown !== undefined && !liveBodyMediaAllowed(v.bodyMarkdown, main.body)) return invalid({ bodyMarkdown: "unknown_ref" });
+    // D5: no new image in a live body, except on a WIDE tenant that is also in
+    // `HUB_LIVE_BODY_MEDIA_NEW_TENANTS` (published-body-images P3; the id gates above still ran).
+    const allowNewBodyMedia = wide && isLiveBodyMediaNewTenant(tenant.slug, deps?.bodyMediaNewTenants ?? liveBodyMediaNewTenants());
+    if (v.bodyMarkdown !== undefined && !liveBodyMediaAllowed(v.bodyMarkdown, main.body, allowNewBodyMedia)) return invalid({ bodyMarkdown: "unknown_ref" });
 
     // Hero focal point (N8): the hero AFTER this save — the request's `heroImageId` when present
     // (only a wide tenant gets here with it; `liveLockedReason` refused it above otherwise), else

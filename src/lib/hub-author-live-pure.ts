@@ -7,6 +7,10 @@
  *
  *   liveEditTenants   — the CMS switch `HUB_LIVE_EDIT_TENANTS` (D11), read on EVERY call
  *   liveWideTenants   — the WIDE switch `HUB_LIVE_EDIT_WIDE_TENANTS`, read on EVERY call
+ *   liveBodyMediaNewTenants — `HUB_LIVE_BODY_MEDIA_NEW_TENANTS` (published-body-images P3): a WIDE
+ *                       tenant listed here may put a NEW media of the tenant into a live body (D5)
+ *   liveMediaMetaTenants — `HUB_LIVE_MEDIA_META_TENANTS` (published-body-images P2): the switch of
+ *                       `PATCH /api/hub/articles/{id}/live/media/{mediaId}` (alt / caption / credit)
  *   liveGateReason    — the live gate on (main, latest) (D2; `wide` opens engine / CMS-hand articles)
  *   parseLiveBody     — the nested `/live` body → the flat PATCH parser (D3 / D4; slug only)
  *   liveLockedReason  — the media / flags locks, AFTER the tenant is known (wide ⇒ none)
@@ -117,6 +121,44 @@ export function liveWideTenants(env: Record<string, string | undefined> = proces
 }
 
 export function isLiveWideTenant(slug: string, tenants: readonly string[]): boolean {
+  return tenants.includes(slug);
+}
+
+/**
+ * `HUB_LIVE_BODY_MEDIA_NEW_TENANTS` (content-engine program published-body-images, P3) — CSV of CMS
+ * tenant slugs, default OFF, same parsing and exact matching as `liveEditTenants`, no `all`. Only
+ * meaningful for a tenant that is ALSO wide (the live core checks `wide` first): such a tenant may
+ * put a `cms-media:<id>` of ANY media of the tenant into a live body (D5 relaxed). Read on every call.
+ */
+export function liveBodyMediaNewTenants(env: Record<string, string | undefined> = process.env): string[] {
+  const raw = env.HUB_LIVE_BODY_MEDIA_NEW_TENANTS;
+  if (typeof raw !== "string") return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+}
+
+export function isLiveBodyMediaNewTenant(slug: string, tenants: readonly string[]): boolean {
+  return tenants.includes(slug);
+}
+
+/**
+ * `HUB_LIVE_MEDIA_META_TENANTS` (content-engine program published-body-images, P2) — CSV of CMS
+ * tenant slugs, default OFF, same parsing and exact matching as `liveEditTenants`, no `all`. The
+ * switch of `PATCH /api/hub/articles/{id}/live/media/{mediaId}`; checked AFTER `HUB_LIVE_EDIT_TENANTS`
+ * and before any article read. Read on every call.
+ */
+export function liveMediaMetaTenants(env: Record<string, string | undefined> = process.env): string[] {
+  const raw = env.HUB_LIVE_MEDIA_META_TENANTS;
+  if (typeof raw !== "string") return [];
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s !== "");
+}
+
+export function isLiveMediaMetaTenant(slug: string, tenants: readonly string[]): boolean {
   return tenants.includes(slug);
 }
 

@@ -6,7 +6,7 @@ date: 16-12-26
 # Hub live body images: edit and add images in published articles (Central side) — PLAN (COMPLEX)
 
 **Date**: 16-12-26
-**Status**: ⏳ PLANNED, **Ready for EXECUTE after owner approval**. Nothing written in code yet.
+**Status**: 🔨 CODE DONE (16-12-26: C1 to C11 done, tests green, mutations red, usage SQL run on a disposable local PG 16; uncommitted in the working tree of `claude/blissful-brown-tp2by8`; not deployed, switches not set; defaults accepted at EXECUTE: OQ14/R12 exposure, shared Media edited in place after an extra confirm, live uploads ≤ 4 MB, translations keep old images/text). See «Execution results (16-12-26)».
 **Complexity**: COMPLEX (changes a safety rule of the live-edit route, adds a write route on shared Media, raw SQL; one PR, two features)
 **Repo / base**: `apcg-cms`, `main` HEAD `6794f84`. New branch from `main`, one PR. Preview and Production share ONE database: never call the new route on a Preview deployment.
 
@@ -224,6 +224,64 @@ Mutations (record in the report, restore at once): C4 and C9 below.
 Not verifiable here: the Payload admin UI, the websites' rendering of the new caption, production, the SQL on real
 data (unless a disposable Postgres is available).
 
+### Execution results (16-12-26)
+
+Measured in the working tree of `claude/blissful-brown-tp2by8` (plan commit `90a6ff3` on top of `6794f84`), no commit.
+
+- Baseline BEFORE editing (23 `test:*` scripts, all rc 0, 0 failed, 1,643 tests): booths 9, media-redirect 175,
+  intake-caption 14, engine-hero 160, engine-brief 16, engine-press 54, engine-body-images 113, hub-media 119,
+  hub-direct-upload 93, hub-pressroom 25, hub-delete 11, apcg-featured 14, hub-live 56, media-revalidate 6, hub-focal 42,
+  apply-hero-focal 5, backfill-hero-from-body 7, hub-p56 127, prune-authors 28, reassign-authors 39, single-home 391,
+  migrate-gtp 96, migrate-network 43. `npm run typecheck` rc 0. `npm run lint` rc 0, 20 warnings, 0 errors.
+- AFTER (24 scripts, all rc 0, 0 failed, 1,695 tests): every script identical to the baseline except `test:hub-live`
+  56 → 64 (+8: 3 in `hub-author-live-pure.test.ts` = one per new switch + their independence; 5 in
+  `hub-author-live-core.test.ts` = D5 OFF matrix, ON + wide add, replace, id gates, 3-argument unit) and the
+  new `test:hub-live-media` 44 (pure 14, usage 5, core 25). `npm run typecheck` rc 0. `npm run lint` rc 0, output
+  identical to the baseline (20 warnings, 0 errors, none in a touched file).
+- Runner note: two of three full sequential runs reported fewer tests for some scripts (e.g. engine-hero 107 or 89,
+  hub-media 72, hub-live-media 31) with rc 0 and 0 failed; in each case a whole test FILE was reported as ONE passing
+  test (`ok N - src/lib/<file>.test.ts`). Re-running those scripts alone gave the full counts twice each, and the
+  third full run matched the baseline exactly. No failure was hidden; recorded as a count flake of the runner.
+- C4 mutations (P3), each restored at once (`cmp` with the backup clean): `allowNewBodyMedia = true || …` ⇒ hub-live
+  62/64, red: «live body adding a new media id is rejected unknown_ref» and «D5 OFF (switch unset, tenant not listed,
+  or tenant not wide)…»; dropping `wide &&` ⇒ 63/64, red: «D5 OFF …» (sub-case listed but not wide).
+- C9 mutations (P2), each restored at once (`cmp` clean): drop the meta switch check ⇒ 42/44, red: tests 9 and 10
+  (switch off, env default); drop the gate-1 «media in body» check ⇒ 43/44, red: test 18; drop the gate-2 in-body check
+  ⇒ 43/44, red: test 19; drop the `shared_media` branch ⇒ 42/44, red: tests 5 and 6; drop the `expected` comparison ⇒
+  43/44, red: test 7; add `context: { disableRevalidate: true }` to the write ⇒ 43/44, red: test 1.
+- C10: the exact statement (rendered by drizzle's `PgDialect`, run through node-postgres with its 9 bound parameters)
+  ran on a throwaway PostgreSQL 16.15 cluster (unix socket only, under the scratchpad, deleted afterwards) with the
+  real table / column names of the initial migration and synthetic rows. 9 of 9 cases as expected: media 42 of tenant 1
+  excluding the request article ⇒ 6 (nested number in a published body, digit string in a `fr` body, main hero,
+  nested node in the latest version body, latest version hero, one article matching every way counted once); not
+  counted: the request article, an OLD version (`latest = false`), another tenant, a latest version whose
+  `version_tenant_id` is another tenant, `relationTo` "documents", value 420 / "42x", a sibling node carrying 42.
+  Media used by 0 / 1 / 2 other articles ⇒ 0 / 1 / 2. Other tenant ⇒ 1. A populated object value `{"id": 42}` is NOT
+  counted (the stored body holds the id; noted, not in the plan's definition). `lax` vs `strict`: a node with
+  `value: [42]` or `type: ["upload"]` matches in `lax`, not in `strict` (why the statement uses `strict`).
+- Not run: `scripts/hub-probe.ts` P8-2b (optional; needs the full local Payload stack), anything on Preview or
+  production, the Payload admin UI, the websites' rendering.
+
+### Deviations / contract changes
+
+None to a public contract (request / response shapes, status codes, switch names and semantics are as in «Public
+Contracts»); the content-engine plans need no change. Clarifications made while coding (not in the plan text):
+
+- Media 404 body: `{ok:false, status:"not_found", reason:"media not found for tenant"}` (the article 404 keeps
+  «article not found for tenant»); the hub maps by `status`.
+- 400 bodies of the new parser carry `{ok:false, status:"bad_request", reason, field}` like `parseLiveBody`; an unknown
+  `actor` key gives the live route's 400 (`unknown field(s): actor.<k>`, no `field`), and actor field errors are 422
+  `actor.*` (the live route's rules, via `parsePublishBody`); `fields.alt: null` is 422 `required`.
+- Post-write mismatch: 409 `media_conflict` with `current` = the values read before the write (what the row holds
+  after the rollback).
+- A failing media write: Payload `ValidationError` ⇒ 422 `invalid`, lock / deadlock codes ⇒ 503 `busy`, else 500
+  (`mapWriteError` + `logInternal`).
+- The usage statement binds the jsonpath too, so its text holds no quoted literal at all (stricter than «the literals
+  'upload' and 'media' only»).
+- Exported names follow the content-engine P2 plan: `HUB_LIVE_MEDIA_META_BODY_KEYS`, `parseLiveMediaMetaBody`,
+  `mediaMetaMatches(current, expected)`, `diffMediaMeta(current, next)`; plus `lockMediaRow`, `defaultFindMedia`,
+  `defaultReadUsage`.
+
 ## Phase Completion Rules
 
 - Status ladder: ⏳ PLANNED, 🚧 IN PROGRESS, 🔨 CODE DONE (code complete, tests green), 🧪 TESTING (deployed, waiting for
@@ -235,23 +293,23 @@ data (unless a disposable Postgres is available).
 
 Order is mandatory. One branch from `main`, one PR. Numbering is shared with the content-engine phase plans.
 
-- [ ] C1. `hub-author-live-pure.ts`: the two switch readers and `is*` helpers + tests in `hub-author-live-pure.test.ts`.
-- [ ] C2. `hub-author-live-core.ts`: `allowNew` parameter, call site, `HubLiveDeps.bodyMediaNewTenants`, header comment.
-- [ ] C3. `hub-author-live-core.test.ts`: keep OFF cases, add ON cases (matrix above). `npm run test:hub-live` green.
-- [ ] C4. Mutations (P3): drop the switch check (always allow) ⇒ the OFF case is red; drop the `wide` condition ⇒ the
+- [x] C1. `hub-author-live-pure.ts`: the two switch readers and `is*` helpers + tests in `hub-author-live-pure.test.ts`.
+- [x] C2. `hub-author-live-core.ts`: `allowNew` parameter, call site, `HubLiveDeps.bodyMediaNewTenants`, header comment.
+- [x] C3. `hub-author-live-core.test.ts`: keep OFF cases, add ON cases (matrix above). `npm run test:hub-live` green.
+- [x] C4. Mutations (P3): drop the switch check (always allow) ⇒ the OFF case is red; drop the `wide` condition ⇒ the
   «not wide ⇒ 422» case is red.
-- [ ] C5. `hub-live-media-meta-pure.ts` + test.
-- [ ] C6. `hub-media-usage.ts` + test.
-- [ ] C7. `hub-author-live-core.ts`: `export readGate`. `hub-live-media-meta-core.ts` + test (fake Payload like
+- [x] C5. `hub-live-media-meta-pure.ts` + test.
+- [x] C6. `hub-media-usage.ts` + test.
+- [x] C7. `hub-author-live-core.ts`: `export readGate`. `hub-live-media-meta-core.ts` + test (fake Payload like
   `hub-author-live-core.test.ts`; `DATABASE_URL` placeholder the same way). `npm run typecheck`.
-- [ ] C8. The route file and the `test:hub-live-media` script (`tsx --test src/lib/hub-live-media-meta-pure.test.ts
+- [x] C8. The route file and the `test:hub-live-media` script (`tsx --test src/lib/hub-live-media-meta-pure.test.ts
   src/lib/hub-media-usage.test.ts src/lib/hub-live-media-meta-core.test.ts`). `npm run test:hub-live-media` green.
-- [ ] C9. Mutations (P2): drop the meta switch check ⇒ red; drop the «media in body» check ⇒ red; drop the
+- [x] C9. Mutations (P2): drop the meta switch check ⇒ red; drop the «media in body» check ⇒ red; drop the
   `shared_media` branch ⇒ red; drop the `expected` comparison ⇒ red; add `disableRevalidate` to the write context ⇒ red.
-- [ ] C10. If a disposable Postgres is available: run the usage statement against synthetic data (media used by 0, 1, 2
+- [x] C10. If a disposable Postgres is available: run the usage statement against synthetic data (media used by 0, 1, 2
   other articles; in a published body, in the latest version body, as hero; id as number and as digit string; nested
   node) and record the result. Otherwise record «SQL not run on a real database».
-- [ ] C11. Gates: baseline BEFORE editing, then after: `npm run typecheck`, `npm run lint`, every `test:*` script of
+- [x] C11. Gates: baseline BEFORE editing, then after: `npm run typecheck`, `npm run lint`, every `test:*` script of
   `package.json`. Write the counts down. No new failure.
 - [ ] Owner: review the PR, merge, wait for the production deploy, then the orchestrator sets the two variables and
   redeploys (see Environment). Do NOT set them before the content-engine side is ready to be switched on in the order
