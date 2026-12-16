@@ -14,6 +14,7 @@ import * as migration_20260930_000000_add_content_engines_hub_author from './202
 import * as migration_20261021_000000_add_podcast_series from './20261021_000000_add_podcast_series';
 import * as migration_20261022_000000_add_booths_exhibition from './20261022_000000_add_booths_exhibition';
 import * as migration_20261027_000000_add_amb_booth_halls from './20261027_000000_add_amb_booth_halls';
+import * as migration_20261216_000000_add_apcg_featured from './20261216_000000_add_apcg_featured';
 
 export const migrations = [
   {
@@ -95,5 +96,10 @@ export const migrations = [
     up: migration_20261027_000000_add_amb_booth_halls.up,
     down: migration_20261027_000000_add_amb_booth_halls.down,
     name: '20261027_000000_add_amb_booth_halls'
+  },
+  {
+    up: migration_20261216_000000_add_apcg_featured.up,
+    down: migration_20261216_000000_add_apcg_featured.down,
+    name: '20261216_000000_add_apcg_featured'
   },
 ];
