@@ -17,6 +17,7 @@ import { Users } from "@/collections/Users";
 import { Countries } from "@/collections/Countries";
 import { ContentEngines } from "@/collections/ContentEngines";
 import { ActivityLog } from "@/collections/ActivityLog";
+import { ApcgFeatured } from "@/collections/ApcgFeatured";
 
 // Tenant-scoped collections (the plugin injects a `tenant` field into each).
 import { Media } from "@/collections/Media";
@@ -111,6 +112,7 @@ export default buildConfig({
     Countries,
     ContentEngines,
     ActivityLog,
+    ApcgFeatured,
     // tenant-scoped
     Media,
     VideoMedia,
