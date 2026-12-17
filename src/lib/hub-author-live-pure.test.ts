@@ -13,10 +13,14 @@ import {
   HUB_LIVE_FIELD_KEYS,
   HUB_LIVE_WIDE_FIELD_KEYS,
   HUB_LIVE_WIDE_FLAGS,
+  isLiveBodyMediaNewTenant,
+  isLiveMediaMetaTenant,
   isLiveWideTenant,
+  liveBodyMediaNewTenants,
   liveDiffKeys,
   liveBaseOverlay,
   liveEditTenants,
+  liveMediaMetaTenants,
   liveGateReason,
   liveLockedReason,
   livePostWriteCheck,
@@ -150,6 +154,53 @@ test("liveWideTenants matches exact CMS slugs only and is read on every call", (
     if (prev === undefined) delete process.env.HUB_LIVE_EDIT_WIDE_TENANTS;
     else process.env.HUB_LIVE_EDIT_WIDE_TENANTS = prev;
   }
+});
+
+// published-body-images P3 / P2: the two new switches, same parsing and exact matching as the others.
+const NEW_SWITCHES = [
+  { name: "HUB_LIVE_BODY_MEDIA_NEW_TENANTS", read: liveBodyMediaNewTenants, is: isLiveBodyMediaNewTenant },
+  { name: "HUB_LIVE_MEDIA_META_TENANTS", read: liveMediaMetaTenants, is: isLiveMediaMetaTenant },
+] as const;
+
+for (const sw of NEW_SWITCHES) {
+  test(`${sw.name}: unset ⇒ [], CSV with spaces and empty items, exact case-sensitive match, read on every call`, () => {
+    const ok = (raw: string | undefined) => {
+      const env: Record<string, string | undefined> = raw === undefined ? {} : { [sw.name]: raw };
+      return sw.is("world-travel-brief", sw.read(env));
+    };
+    assert.deepEqual(sw.read({}), []);
+    assert.deepEqual(sw.read({ [sw.name]: "" }), []);
+    assert.deepEqual(sw.read({ [sw.name]: " , ," }), []);
+    for (const raw of [undefined, "", " ", "wtb", "*", "all", "WORLD-TRAVEL-BRIEF", "world travel brief", "world-travel-brief-x"]) {
+      assert.equal(ok(raw), false, String(raw));
+    }
+    assert.equal(ok("gcv,,world-travel-brief"), true);
+    assert.equal(ok("world-travel-brief ,gcv"), true);
+    assert.equal(ok("  world-travel-brief  "), true);
+    assert.deepEqual(sw.read({ [sw.name]: "gcv, ,dtw,," }), ["gcv", "dtw"]);
+    // An inner space stays part of the item, so it never matches a slug.
+    assert.deepEqual(sw.read({ [sw.name]: "a b,gcv" }), ["a b", "gcv"]);
+    assert.equal(sw.is("a", sw.read({ [sw.name]: "a b" })), false);
+    // The other switches never turn this one on.
+    assert.deepEqual(sw.read({ HUB_LIVE_EDIT_TENANTS: "gcv", HUB_LIVE_EDIT_WIDE_TENANTS: "gcv" }), []);
+    const prev = process.env[sw.name];
+    try {
+      process.env[sw.name] = "gcv";
+      assert.deepEqual(sw.read(), ["gcv"]);
+      process.env[sw.name] = "dtw";
+      assert.deepEqual(sw.read(), ["dtw"]);
+      delete process.env[sw.name];
+      assert.deepEqual(sw.read(), []);
+    } finally {
+      if (prev === undefined) delete process.env[sw.name];
+      else process.env[sw.name] = prev;
+    }
+  });
+}
+
+test("the two new switches are independent of each other", () => {
+  assert.deepEqual(liveBodyMediaNewTenants({ HUB_LIVE_MEDIA_META_TENANTS: "gcv" }), []);
+  assert.deepEqual(liveMediaMetaTenants({ HUB_LIVE_BODY_MEDIA_NEW_TENANTS: "gcv" }), []);
 });
 
 test("post-write full-field diff detects a slipped draft on a translation tenant where the version leg cannot", () => {
