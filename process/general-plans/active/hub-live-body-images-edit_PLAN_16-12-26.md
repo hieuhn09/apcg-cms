@@ -6,7 +6,7 @@ date: 16-12-26
 # Hub live body images: edit and add images in published articles (Central side) — PLAN (COMPLEX)
 
 **Date**: 16-12-26
-**Status**: 🔨 CODE DONE (16-12-26: C1 to C11 done, tests green, mutations red, usage SQL run on a disposable local PG 16; uncommitted in the working tree of `claude/blissful-brown-tp2by8`; not deployed, switches not set; defaults accepted at EXECUTE: OQ14/R12 exposure, shared Media edited in place after an extra confirm, live uploads ≤ 4 MB, translations keep old images/text). See «Execution results (16-12-26)».
+**Status**: 🧪 TESTING (updated 2026-12-21). Merged to `main` as `apcg-cms#93` (merge commit `cde5fa5`, 2026-12-17), redeployed, READY. Switches set on this repo's Vercel Production 2026-12-17: `HUB_LIVE_BODY_MEDIA_NEW_TENANTS` and `HUB_LIVE_MEDIA_META_TENANTS`, both = `gcv,wad,dtw,brief-asia,world-travel-brief,gtp,vowasia,aer,abb,agr,amb,asn` (same as `HUB_LIVE_EDIT_WIDE_TENANTS`). NOT VERIFIED: the owner has not yet run the manual test on production; plan stays in `active/`. Defaults accepted 2026-12-16: OQ14/R12 exposure, shared Media edited in place after an extra confirm, live uploads ≤ 4 MB, translations keep old images/text. History: 🔨 CODE DONE 2026-12-16 (C1 to C11, tests green, mutations red, usage SQL run on a disposable local PG 16). See «Execution results (16-12-26)».
 **Complexity**: COMPLEX (changes a safety rule of the live-edit route, adds a write route on shared Media, raw SQL; one PR, two features)
 **Repo / base**: `apcg-cms`, `main` HEAD `6794f84`. New branch from `main`, one PR. Preview and Production share ONE database: never call the new route on a Preview deployment.
 
