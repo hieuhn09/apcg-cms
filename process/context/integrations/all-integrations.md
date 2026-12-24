@@ -156,16 +156,29 @@ this repo and can change freely with normal review.
 
 **Placement rule (07-12-26, owner).** Every image received (max 7) is used, minus fetch/validation/budget drops; nothing is "trimmed" any more. With M plain root paragraphs, up to 0 (M <= 2), 1 (3-4), 2 (5-6) or M-1 (M >= 7, i.e. long bodies get every image, at most one per gap between paragraphs) images go inline, evenly spread and never next to an existing upload; all other successful images are appended, in array order, as a consecutive gallery after the last root child. Node ids stay keyed by input index, so a refresh with the same inputs writes an identical body. Response shape unchanged.
 
+**Inline markers (10-12-26, PR inline body images phase 1; branch `claude/pr-inline-body-images` from `main` `3a8d529`, local commit only, NOT pushed/merged, NOT VERIFIED; plan in the content-engine repo `process/features/pr-intake/active/pr-inline-body-images_PLAN_10-12-26.md` §7).** No new switch, no migration, no new dependency.
+
+- **Marker:** a standalone paragraph `![](body-image:N)`; N = 1-based index into the RAW request `bodyImages` array (`parseIntakeBodyImagesIndexed` keeps `rawIndex`). Regex `^!\[\]\(body-image:([A-Za-z0-9_-]{1,64})\)$` (no `m` flag), lines split on `\n` only, both neighbouring raw lines strictly empty (or start/end), outside ``` / ~~~ fences (same fence logic as `findMediaTokenLines`), duplicate key keeps the first. Scanner: `src/lib/body-image-marker.ts` (`scanIntakeMarkdown`, `cleanIntakeMarkdown`, `stripLooseBodyImageText`).
+- **Always-strip (every tenant, every mode):** marker-shaped lines, any other `body-image:` text, and every line matching `MEDIA_TOKEN_RE` (`![<any alt>](cms-media:<id>)`) are removed before conversion; `readMin` is computed on the cleaned text (`bodyStep.text`); `POST /api/engine/translation` applies `cleanIntakeMarkdown` too. A body with neither scheme is passed through unchanged.
+- **Marker mode** (`buildIntakeBody` → inline branch in `intake-body-images-core.ts`) needs ALL of: >= 1 valid marker, non-empty `bodyImages`, tenant in `ENGINE_BODY_IMAGES_TENANTS`, non-empty `ENGINE_BODY_IMAGES_URL_HOSTS`. Named images are fetched with the existing core (same budget), in marker order; success ⇒ line becomes `![](cms-media:<id>)`, failure/deadline ⇒ line removed; a key naming a dropped or out-of-range item ⇒ line removed, code `invalid_item`; images without a marker are not placed, code `trimmed` (plan D1). Conversion: `mediaTokenConverters(lexicalConverters(editorConfig)).toLexical` with the editor config cached per instance (`intakeBodyConverters`). Then the subset check: every upload id in the tree must be an `ok` result of THIS request (created or reused).
+- **Exits:** (a) deadline ⇒ unresolved markers removed; (b) switch off / empty host list / no images ⇒ markers stripped, old rule (or plain conversion); (c) refresh decides the body lock BEFORE any conversion or fetch (`bodyStep = locked.has("body") ? null : ...`); (d) converter throws, token count mismatch, bad id or subset check fails ⇒ plain conversion of the cleaned text + old placement of the already-fetched ids (no refetch), one warn `[body-images] tenant <slug>: inline placement failed (<convert|token|id|ids>); used the auto placement instead` (no URL), `mode: "fallback"`.
+- **Response / activity:** `bodyImages` and `detail.bodyImages` gain `mode: "inline" | "auto" | "fallback"` (`auto` = old rule, so existing no-marker image responses gain this one additive key; the stored body stays byte-identical). `dropped` stays `received - placed`; `invalid_item` items are not in `received`, so they appear only in `reasons`.
+- **Refresh ordering change:** image fetches now run before the locked-field conflict-log writes, and a locked body is no longer converted at all.
+- **Known pre-existing gaps found (not changed here):** (1) the plain converter (`markdownToLexical`) turns a legacy `![media:N]()` line into an upload node with value N, so the auto/plain path can still store an upload id the request did not fetch; marker mode catches it via fallback. (2) A refresh with ANY locked field returns 500 `The following field is invalid: Engine Value`: `EngineConflictLog.engineValue` is a `json` field and Payload `JSON.parse`-s string values, while the route stores `"[richtext]"` or the raw title string (route conflict-log line unchanged from `main`). (3) Probe check `E4` expects 4 placed for M = 8, but the 07-12-26 rule places M - 1 = 7 (stale expectation).
+- **Tests:** `test:engine-body-images` 107 (17 suites; was 54) incl. `body-image-marker.test.ts` (33) and `intake-body-images-marker.test.ts` (20, real converter for inline, throwing converter for fallback); `test:hub-media` 119; `test:engine-hero` 160; `probe:body-images` 59/60 on a disposable PG16 (new cases h inline, i fallback, j strip, k engine `cms-media` line, l locked body; the one failure is the stale E4, and case l records gap (2) as INFO).
+- **Owner live check (plan §7 rollout):** one marker request to ONE tenant that is in BOTH content-engine `PUBLISH_BODY_IMAGES_PUBS` and Central `ENGINE_BODY_IMAGES_TENANTS` (owner picks it), expecting `mode: "inline"`. Rollback: revert the Central PR (the engine does not send markers before phase 2).
+
 
 Optional `bodyImages: [{url, credit, alt}]` (max 7) on `POST /api/engine/intake` places images inside an article body. Code: `src/lib/intake-body-images.ts` (parse, constants, filename), `intake-body-images-place.ts` (placement), `intake-body-images-core.ts` (gate, fetch, Media create/reuse, deadline; never throws), `engine-body-images-switch.ts` (env reader), `engine-hero-upload.ts` (shared strict fetch `fetchStrictImage`, also used by the hero path), wiring in `src/app/api/engine/intake/route.ts` (`maxDuration = 60`).
 
 - **Gate:** tenant must be in `ENGINE_BODY_IMAGES_TENANTS` (default OFF; with the switch off, a request with or without the field is stored, answered and logged identically, no `detail.bodyImages`). `ENGINE_BODY_IMAGES_URL_HOSTS` is ONE exact-host list shared by every enabled tenant; an empty list fails closed (every image `invalid_url`) and logs one `[body-images] ... URL_HOSTS is empty` warning without any URL.
 - **Fetch:** `validateHeroFetchUrl` then the strict core: https only, explicit port other than 443 refused (body-images path only; exempt under the probe-only `ENGINE_BODY_IMAGES_ALLOW_LOCAL`), max 5 MB, jpeg/png/webp, max 16 MP (`BODY_IMAGE_MAX_PIXELS`), at most 3 fetches in flight and never more than k Media created per call.
-- **Media:** filename `bodyimg-<sha256(url) first 32 hex>.<ext>`, created with `{alt, credit, prefix: tenant.slug}` under the engine's `create_article` right (no separate `upload_media` check, unlike hero replace); looked up by exact filename so a retry or refresh reuses it; reuse fills only EMPTY alt/credit and never overwrites editor edits.
+- **Caption (14-12-26, content-engine plan `process/features/pr-intake/active/pr-body-image-captions_PLAN_14-12-26.md`):** optional per-item `caption` (string, whitespace collapsed, trimmed, ≤ 500 `BODY_IMAGE_CAPTION_MAX`; empty/non-string ⇒ no key; over the limit ⇒ the caption is dropped, the image kept, never a 400). Stored in `Media.caption` (default locale) on create; on reuse it fills only an EMPTY caption (a later engine/hub edit does not update an already reused Media: known gap). No caption sent ⇒ Media data byte-identical to before. The readers already print `{caption} Credit: …` from the populated Media. Hub reads: `editMedia` (`edit.hero`, `edit.bodyMedia`, `edit.live.*`) gains `caption` + `credit`; the default read gains `article.bodyMedia`. Rollout: Central ignores unknown keys, so either deploy order is safe; deploy apcg-cms first.
+- **Media:** filename `bodyimg-<sha256(url) first 32 hex>.<ext>`, created with `{alt, credit, prefix: tenant.slug}` (+ `caption` when sent) under the engine's `create_article` right (no separate `upload_media` check, unlike hero replace); looked up by exact filename so a retry or refresh reuses it; reuse fills only EMPTY alt/credit and never overwrites editor edits.
 - **Placement:** k = min(N, floor(M/2)) where M = plain paragraphs; `upload` nodes go after evenly spread plain paragraphs, never adjacent, never inside lists or quotes; node ids are keyed on the INPUT index so a partial failure does not shift ids; node `value` is the Media id, `fields: null`. Public API depth 2 populates `url`, `alt`, `credit`; wad-web renders a `<figure>` + credit per node.
 - **Create vs refresh:** create runs after `markdownToLexical`. Refresh runs after the locked-fields / 409 / 403 gates and ONLY when the body is being written; otherwise the stored body is untouched. Repeat refreshes are idempotent (same media ids, identical body JSON).
 - **Deadline and failure:** whole step races a 20 s hard deadline (`BODY_IMAGES_HARD_DEADLINE_MS`); past it the original body is kept and every image is reported `budget`. An orphan Media may remain after the deadline and is reused on the next refresh. Per-image failures drop only that image; the intake itself never fails because of images.
-- **Observability:** response gains `bodyImages: {placed, dropped, reasons:{code:n}}` (create AND refresh) only when the step ran; the same summary (no URLs) goes into `detail.bodyImages` of the existing `engine_write_accepted` activity row. Reason codes include `invalid_url`, `budget`, `trimmed`.
+- **Observability:** response gains `bodyImages: {placed, dropped, reasons:{code:n}, mode}` (create AND refresh; `mode` since 10-12-26, see Inline markers above) only when the step ran; the same summary (no URLs) goes into `detail.bodyImages` of the existing `engine_write_accepted` activity row. Reason codes include `invalid_url`, `budget`, `trimmed`, `invalid_item`.
 - **Owner rollout order:** merge PR #81 -> set `ENGINE_BODY_IMAGES_URL_HOSTS` -> set `ENGINE_BODY_IMAGES_TENANTS=wad` on Preview only -> Redeploy -> check one test article (at least 2 images plus credit). Production stays OFF until content-engine P3. Runbook: `docs/11-operations.md` "Engine intake body images"; contract: `docs/08-content-engine-integration.md` "Body images".
 - **Known gaps:** real Vercel/R2 timing unmeasured (local intake with 3 images took 338-481 ms; engine timeout is 25 s); on LOCAL disk storage Payload also renames a same-name file across tenants (shared static dir), which does not happen on R2 (see `database/all-database.md` §Media filename collisions).
 
@@ -462,7 +475,9 @@ article in full for the hub's article view page. Read only; coexists with the CM
   `heroImage` and `video`. Emitted: id, tenant.slug, title, slug, dek, workflowStatus, publishedAt,
   updatedAt, contentType, readMin, takeaways (the textarea split per line), pillar/subSection/tags
   `{slug,title}`, author/coAuthors `{name,role}`, views (NULL stays null), heroImage
-  `{url,alt,caption,credit}`, video (`resolveArticleVideo`), bodyMarkdown, bodyState. Never:
+  `{url,alt,caption,credit}`, video (`resolveArticleVideo`), bodyMarkdown, bodyState, and (14-12-26,
+  additive) `bodyMedia: [{id,url,alt,width,height,caption,credit}]` (own-tenant body Upload media,
+  distinct, tree order, `[]` when > 30; same walker `hubBodyMedia` as `edit.bodyMedia`). Never:
   lastEngine, assignedTo, lastEditedBy, translationStatus, any Tenants/Users/ContentEngines field.
 - **Body → Markdown** (`src/lib/hub-article-markdown.ts`): `convertLexicalToMarkdown` with
   `editorConfigFactory.default({config})` (built once, failure not cached). `bodyState`:
@@ -770,8 +785,11 @@ Content-engine plan `process/features/apcg-hub/active/hub-hero-focal-point_PLAN_
   No ActivityLog row (the hub logs it). Request without `heroFocal` ⇒ unchanged behaviour.
 - Reads: `mediaResponseBody` (`/api/hub/media`, `register`) and `?view=edit` `edit.hero` (also `edit.live.hero`)
   add `focalX`/`focalY`; body media do not. The public API already returned `heroImage.focalX/focalY`.
-- Media hook `src/hooks/media-focal-revalidate.ts`: ONE signed `{tags:["articles:all"]}` webhook only on
-  `operation=update` + a real focal change + tenant ∈ `HUB_FOCAL_TENANTS`; never throws.
+- Media hook `src/hooks/media-revalidate.ts` (renamed from `media-focal-revalidate.ts` 14-12-26): ONE signed
+  `{tags:["articles:all"]}` webhook on `operation=update` + a real change of `focalX`, `focalY`, `caption`,
+  `credit` or `alt`, for EVERY tenant (the `HUB_FOCAL_TENANTS` gate on this hook is gone; it still gates the
+  hub's `heroFocal` write); `context.disableRevalidate` skips it (the intake body-image reuse update sets it,
+  the article write right after revalidates); never throws. Tests: `npm run test:media-revalidate`.
 - Env (Vercel apcg-cms, owner): `HUB_FOCAL_TENANTS` (CSV of CMS tenant slugs, exact match, read on every
   call, default OFF; plan: `gtp` right after the P1 deploy). Turn off: remove the slug from the hub's
   `HUB_FOCAL_PUBS` FIRST (else every hub save carrying `heroFocal` to an old CMS is a 400), then here; Redeploy.
@@ -873,6 +891,36 @@ resolution and BEFORE 3c and the idempotency lookup, so engine create AND refres
 since 20-10-26; tenants not listed are unaffected. Pressroom articles are created by editors only, so "teach the engine Pressroom" and the
 `autoPublishEngineDrafts`-for-Pressroom concern are moot. Rollback: remove the `brief-asia` entry (engine
 writes re-enabled; the single-home rule still applies). Only `engine/intake` takes a pillar from an engine actor.
+
+**Press-release exception (14-12-26, branch `claude/pr-pressroom-default`, NOT merged).** The owner reversed
+"Pressroom takes no content-engine articles" for ONE source: press releases from the content engine's PR lane
+(Email Engine packages) default to the tenant's Press Room. `isEnginePressReleaseException` (`src/lib/constants.ts`,
+next to `SINGLE_HOME_PILLARS`) opens gate 3b only when the body has `pressRelease === true` AND `pillarSlug` is
+EXACTLY one of the tenant's `SINGLE_HOME_PILLARS` (no second list). Gate 3c (single-home) still runs after it, so
+sub-sections / secondary sections on the Press Room stay 422. Other blocked pillars (GCV `exclusive`, AGR, ASN,
+VowAsia, AER) are unaffected; the hub gate (`isHubBlockedPillar`) is unchanged. Refresh never writes the pillar,
+so an editor's later section change sticks. Test `npm run test:engine-press` (27). Rollout: Central first, then the
+content engine (an older Central answers 422).
+
+**Press releases have no author (15-12-26, branch `claude/pr-press-room-no-author`, NOT merged; the exception above
+is on `main` via PR #90, merge `c6fc699`).** Owner rule: a PR article needs no author and normally never has one. On
+the intake CREATE path, `engineIntakeAuthorStep` (`src/lib/engine-intake-author.ts`, called where the old
+`if (!byline) … 400` sat) answers `resolve` for any non-empty byline (match or create the author, unchanged), `none`
+for an empty byline when `isEnginePressReleaseException` holds (article created with `author` undefined ⇒ NULL; no
+author lookup or create), and `refuse` (400 `missing byline (required author)`, same text) for every other empty
+byline, incl. an ordinary pillar with `pressRelease: true` and the asn daily brief. The save is accepted by the
+existing `articleAuthorValidate` (single-home primary ⇒ author optional); nothing else on the save path reads
+`author` (hooks `syncNativePublish`/`syncNativeUnpublish`/`enforceStatusAuthority`/`singleHomePillar`/
+`articleBookkeeping`/`revalidate`/`articleActivity`/`enqueueTranslations`, slug `uniqueWithinTenant`; no search
+plugin). `refreshExisting` never reads the byline or writes `author`. Null-author consumers checked: public
+one-article/list/refs/[module]/preview return the raw doc (no deref); hub list does not select `author`; hub detail
+`person()` and edit `idOf()` are null-safe; hub publish/schedule/live `checkPublishable` exempts single-home; Console
+list `author?.name ?? "—"`; Payload admin `defaultColumns` omit author. No migration (`articles.author_id` and
+`_articles_v.version_author_id` were always nullable). Tests: `test:engine-press` 54 (27 new in
+`engine-intake-author.test.ts`), `test:single-home` 391 (+1 engine-create case); an in-process probe on a disposable
+PG16 (real route handlers, not kept as a script) passed 26/26 after, 15/26 before (old route: 400). The web apps
+must render `author: null` on a Press Room article (checked separately). Rollout: Central first, then the engine
+stops sending a byline for press releases (an older Central answers 400).
 
 **`POST /api/engine/translation` is NOT gated (owner decision 2026-10-05: keep).** It takes no pillar, so it can
 still write translated text onto an EXISTING brief-asia Pressroom article.

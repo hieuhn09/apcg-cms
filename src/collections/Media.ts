@@ -6,8 +6,7 @@ import {
   tenantKeyPrefix,
   verifyClientUpload,
 } from "@/lib/upload-integrity";
-import { mediaFocalRevalidate } from "@/hooks/media-focal-revalidate";
-import { mediaTextRevalidate } from "@/hooks/media-text-revalidate";
+import { mediaRevalidate } from "@/hooks/media-revalidate";
 
 /**
  * Media — per-tenant uploads. The `tenant` field is added by the multi-tenant
@@ -46,10 +45,11 @@ export const Media: CollectionConfig = {
   },
   hooks: {
     beforeChange: [rememberSignedFilename],
-    // mediaFocalRevalidate (10-11-26): refresh the reader ONLY on a real focal change of a tenant in
-    // HUB_FOCAL_TENANTS; never throws (see the hook file).
-    // mediaTextRevalidate (10-12-26, R3): alt/caption/credit edit -> {tags:["articles:all"]}, no slug.
-    afterChange: [verifyClientUpload, mediaFocalRevalidate, mediaTextRevalidate],
+    // mediaRevalidate (14-12-26, was mediaFocalRevalidate): refresh the tenant's reader when a
+    // rendered field (focal, caption, credit, alt) really changes; never throws (see the hook file).
+    // It is also the hook review fix R3 of brief-asia-web plan article-isr-long-ttl_09-12-26 needs:
+    // an alt/caption/credit edit sends {tags:["articles:all"]} with no slug (one webhook, not two).
+    afterChange: [verifyClientUpload, mediaRevalidate],
   },
   upload: {
     mimeTypes: ["image/*"],

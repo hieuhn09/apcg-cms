@@ -404,8 +404,7 @@ What sends a webhook (all honour `context.disableRevalidate`; bulk scripts must 
 |---|---|---|
 | Article save | `articles:all`, `slug`, `workflowStatus`, `previousWorkflowStatus`, optional `previousSlug` | `previousSlug` only on a same-save rename |
 | Article delete | `articles:all`, `slug`, `deleted` | |
-| Media alt / caption / credit edit (update only) | `articles:all`, no slug | refreshes every article page of the tenant |
-| Media focal edit (`HUB_FOCAL_TENANTS` only) | `articles:all`, no slug | |
+| Media focal / alt / caption / credit edit (update only, every tenant) | `articles:all`, no slug | ONE webhook from `src/hooks/media-revalidate.ts`; refreshes every article page of the tenant |
 | Author / Tag update with a real change, or delete | `authors:all` / `tags:all` | never on create (engine intake find-or-creates) |
 | Pillar / SubSection save | existing tags | busts all article pages + related rails of the tenant |
 | Countries | none | global collection; edits show after the TTL |

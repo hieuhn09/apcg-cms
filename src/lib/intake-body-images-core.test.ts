@@ -6,7 +6,7 @@ import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
 import type { Payload } from "payload";
-import { applyIntakeBodyImages, bodyImagesResponse, payloadBodyImagesDeps, runBodyImages, type BodyImagesDeps } from "./intake-body-images-core";
+import { applyIntakeBody, bodyImagesResponse, payloadBodyImagesDeps, runBodyImages, type BodyImagesDeps } from "./intake-body-images-core";
 import { bodyImageNodeId } from "./intake-body-images-place";
 import { bodyImageMediaName, bodyImageMediaNames, type IntakeBodyImage } from "./intake-body-images";
 import type { HeroUploadDeps } from "./engine-hero-upload";
@@ -24,7 +24,7 @@ before(async () => {
 });
 
 /** Counting fake deps (no SSRF path; used for gate / k / budget / concurrency logic). */
-function fakeDeps(o: { found?: Record<string, { id: number; alt?: string; credit?: string }>; fail?: Set<string>; delay?: number; rename?: boolean; updateThrows?: boolean } = {}) {
+function fakeDeps(o: { found?: Record<string, { id: number; alt?: string; credit?: string; caption?: string | null }>; fail?: Set<string>; delay?: number; rename?: boolean; updateThrows?: boolean } = {}) {
   const calls = { find: 0, update: 0, upload: 0, inFlight: 0, maxInFlight: 0, updates: [] as unknown[] };
   let nextId = 500;
   const deps: BodyImagesDeps = {
@@ -106,6 +106,28 @@ describe("runBodyImages happy path, reuse, k, concurrency", () => {
     assert.deepEqual(uploads(r.body), [9, 10, 11]);
     assert.equal(r.summary?.reused, 3);
     assert.equal(r.summary?.updated, 1);
+  });
+  it("should fill a reused Media's caption only when it is empty and one was sent (14-12-26)", async () => {
+    const withCap = (n: number, caption?: string): IntakeBodyImage => ({ ...img(n), ...(caption !== undefined ? { caption } : {}) });
+    const i1 = withCap(1, "Cap 1");
+    const i2 = withCap(2, "Cap 2");
+    const i3 = withCap(3);
+    const { deps, calls } = fakeDeps({ found: {
+      [bodyImageMediaNames(i1.url)[0]!]: { id: 9, alt: "A", credit: "C", caption: "" },
+      [bodyImageMediaNames(i2.url)[0]!]: { id: 10, alt: "A", credit: "C", caption: "Edited in admin" },
+      [bodyImageMediaNames(i3.url)[0]!]: { id: 11, alt: "A", credit: "C", caption: null },
+    } });
+    const r = await runBodyImages({ tenantSlug: "wad", body: body(6), images: [i1, i2, i3], deps, env: ENV });
+    assert.deepEqual(calls.updates, [[9, { caption: "Cap 1" }]], "a non-empty caption is kept; no caption sent ⇒ none written");
+    assert.equal(r.summary?.updated, 1);
+  });
+  it("should pass the caption to a new Media upload only when one was sent", async () => {
+    const seen: IntakeBodyImage[] = [];
+    const { deps } = fakeDeps();
+    const up = deps.upload;
+    deps.upload = async (i, o) => { seen.push(i); return up(i, o); };
+    await runBodyImages({ tenantSlug: "wad", body: body(6), images: [{ ...img(1), caption: "Cap" }, img(2)], deps, env: ENV });
+    assert.deepEqual(seen.map((i) => i.caption), ["Cap", undefined]);
   });
   it("update failure keeps the old id", async () => {
     const i1 = img(1);
@@ -386,13 +408,16 @@ describe("EVL cycle 1 fixes", () => {
     const payload = { find: async () => { calls++; return { docs: [] }; }, create: async () => { calls++; return {}; }, update: async () => { calls++; return {}; }, logger: { warn: (m: string) => warns.push(m), info: () => {}, error: () => {} } } as unknown as Payload;
     try {
       const b = body(4);
-      const r = await applyIntakeBodyImages({ payload, tenantId: 3, tenantSlug: "wad", body: b, images: [img(1)] });
+      // The route entry point (applyIntakeBody since the marker step); fake converters, so no editor config.
+      const converters = { plain: async () => b, inline: async () => (): unknown => { throw new Error("not used"); } };
+      const images = [{ ...img(1), rawIndex: 0 }];
+      const r = await applyIntakeBody({ payload, tenantId: 3, tenantSlug: "wad", markdown: "p0\n\np1", images, converters });
       assert.equal(r.summary, null);
       assert.equal(r.body, b);
       assert.equal(calls, 0);
       assert.equal(warns.length, 1);
       assert.ok(!warns[0]!.includes("http"));
-      const r2 = await applyIntakeBodyImages({ payload, tenantId: 3, tenantSlug: "gcv", body: b, images: [img(1)] });
+      const r2 = await applyIntakeBody({ payload, tenantId: 3, tenantSlug: "gcv", markdown: "p0\n\np1", images, converters });
       assert.equal(r2.summary, null);
       assert.equal(warns.length, 1, "no warn for a tenant that is off");
     } finally {

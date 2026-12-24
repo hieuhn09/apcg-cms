@@ -63,6 +63,8 @@ interface WorldOpts {
   hubAuthorLookup?: boolean;
   subsections?: Doc[];
   media?: number[];
+  /** Media rows of ANOTHER tenant (id 2): never visible through a tenant-scoped find of tenant 1. */
+  foreignMedia?: number[];
   /** The nested translation update bumps the version a second time (N+2). */
   doubleBump?: boolean;
   /** The fake `select` is honoured (only the selected keys come back). */
@@ -125,7 +127,7 @@ function world(o: WorldOpts = {}) {
       const src: Doc[] =
         col === "pillars" ? [{ id: 11, tenant: 1, slug: "p-main" }, { id: 14, tenant: 1, slug: "p-other" }]
           : col === "subsections" ? (o.subsections ?? [])
-            : col === "media" ? (o.media ?? []).map((id) => ({ id, tenant: 1 }))
+            : col === "media" ? [...(o.media ?? []).map((id) => ({ id, tenant: 1 })), ...(o.foreignMedia ?? []).map((id) => ({ id, tenant: 2 }))]
               : [];
       const docs = src.filter((d) => match(d, a.where)).slice(0, Number(a.limit ?? 10)).map((d) => ({ ...d }));
       return { docs, totalDocs: docs.length };
@@ -192,6 +194,137 @@ test("live body adding a new media id is rejected unknown_ref", async () => {
   assert.equal(r3.status, 200);
   assert.equal(core.liveBodyMediaAllowed("a\n\n![](cms-media:5)", lex(up(5))), true);
   assert.equal(core.liveBodyMediaAllowed("a\n\n![](cms-media:6)", lex(up(5))), false);
+});
+
+// ── D5 relaxed (content-engine program published-body-images P3, 16-12-26) ──────────────────────
+
+const treeIds = (d: unknown) => {
+  const out: string[] = [];
+  const walk = (n: unknown) => {
+    if (!n || typeof n !== "object") return;
+    const x = n as Doc;
+    if (x.type === "upload" && x.relationTo === "media") out.push(String(x.value));
+    if (Array.isArray(x.children)) for (const c of x.children) walk(c);
+  };
+  walk((d as { root?: unknown } | null)?.root);
+  return out;
+};
+const convertTo = (...nodes: unknown[]) => async () => ({ ok: true as const, lexical: lex(...nodes) });
+const UNKNOWN_REF = { ok: false, status: "invalid", reason: "one or more fields are invalid", fields: { bodyMarkdown: "unknown_ref" } };
+const ENGINE_MAIN_D5: Doc = { origin: "engine", engineDraftId: "content-engine:gcv:d5", editedByHuman: false, lastEngine: 9 };
+
+test("D5 OFF (switch unset, tenant not listed, or tenant not wide): a new media id is still 422 unknown_ref with 0 writes; removing an image is still 200", async () => {
+  const md = "Text.\n\n![](cms-media:98)\n\n![](cms-media:99)";
+  const conv = convertTo(para("Text."), up(98), up(99));
+  const cases: [string, Record<string, unknown>][] = [
+    ["switch list empty, wide", { wideTenants: ["gcv"], bodyMediaNewTenants: [] }],
+    ["other tenant listed, wide", { wideTenants: ["gcv"], bodyMediaNewTenants: ["dtw"] }],
+    ["listed but NOT wide", { wideTenants: [], bodyMediaNewTenants: ["gcv"] }],
+    ["listed, wide list names another tenant", { wideTenants: ["dtw"], bodyMediaNewTenants: ["gcv"] }],
+  ];
+  for (const [name, extra] of cases) {
+    const w = world({ media: [98, 99], main: { body: lex(para("Text."), up(98)) } });
+    const r = await call(w, { bodyMarkdown: md }, { convert: conv, ...extra });
+    assert.deepEqual([r.status, r.body], [422, UNKNOWN_REF], name);
+    assert.equal(w.log.updates.length, 0, name);
+    assert.equal(w.log.events.includes("lock"), false, name);
+  }
+  // Default (no deps.bodyMediaNewTenants): the env is read on this call; unset / other values ⇒ OFF.
+  const prev = process.env.HUB_LIVE_BODY_MEDIA_NEW_TENANTS;
+  try {
+    for (const raw of [undefined, "", "GCV", "*", "all", "dtw"]) {
+      if (raw === undefined) delete process.env.HUB_LIVE_BODY_MEDIA_NEW_TENANTS;
+      else process.env.HUB_LIVE_BODY_MEDIA_NEW_TENANTS = raw;
+      const w = world({ media: [98, 99], main: { body: lex(para("Text."), up(98)) } });
+      const r = await call(w, { bodyMarkdown: md }, { convert: conv, wideTenants: ["gcv"] });
+      assert.deepEqual([r.status, r.body], [422, UNKNOWN_REF], String(raw));
+      assert.equal(w.log.updates.length, 0, String(raw));
+    }
+    process.env.HUB_LIVE_BODY_MEDIA_NEW_TENANTS = "dtw, gcv";
+    const w = world({ media: [98, 99], main: { body: lex(para("Text."), up(98)) } });
+    const r = await call(w, { bodyMarkdown: md }, { convert: conv, wideTenants: ["gcv"] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  } finally {
+    if (prev === undefined) delete process.env.HUB_LIVE_BODY_MEDIA_NEW_TENANTS;
+    else process.env.HUB_LIVE_BODY_MEDIA_NEW_TENANTS = prev;
+  }
+  // Removing an image is still 200 with the switch off.
+  const wr = world({ media: [98], main: { body: lex(para("Text."), up(98)) } });
+  const rr = await call(wr, { bodyMarkdown: "Text only." }, { convert: convertTo(para("Text only.")), wideTenants: ["gcv"], bodyMediaNewTenants: [] });
+  assert.equal(rr.status, 200);
+  assert.deepEqual(treeIds((wr.log.updates[0]!.data as Doc).body), []);
+});
+
+test("D5 ON + wide: a new media id of the tenant is written next to every old upload node (HUB4-1)", async () => {
+  const on = { wideTenants: ["gcv"], bodyMediaNewTenants: ["gcv"] };
+  const w = world({ media: [97, 98, 99], main: { body: lex(para("Text."), up(97), para("Mid."), up(98)) } });
+  const r = await call(w, { bodyMarkdown: "Text.\n\n![](cms-media:97)\n\nMid.\n\n![](cms-media:98)\n\n![](cms-media:99)" }, {
+    convert: convertTo(para("Text."), up(97), para("Mid."), up(98), up(99)),
+    ...on,
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.changed, ["bodyMarkdown"]);
+  assert.equal(w.log.updates.length, 1);
+  assert.deepEqual(treeIds((w.log.updates[0]!.data as Doc).body), ["97", "98", "99"]);
+  assert.deepEqual(treeIds(w.st.main.body), ["97", "98", "99"]);
+  // Engine article on a wide tenant too (the hub's main case): editedByHuman is set as before.
+  const we = world({ main: { ...ENGINE_MAIN_D5, body: lex(para("Text."), up(98)) }, media: [98, 99] });
+  const re = await call(we, { bodyMarkdown: "Text.\n\n![](cms-media:98)\n\n![](cms-media:99)" }, { convert: convertTo(para("Text."), up(98), up(99)), ...on });
+  assert.equal(re.status, 200, JSON.stringify(re.body));
+  assert.deepEqual(treeIds((we.log.updates[0]!.data as Doc).body), ["98", "99"]);
+  assert.equal((we.log.updates[0]!.data as Doc).editedByHuman, true);
+});
+
+test("D5 ON + wide: replace in one PATCH (old id dropped, new id added) is 200 and the post-write check passes", async () => {
+  const on = { wideTenants: ["gcv"], bodyMediaNewTenants: ["gcv"] };
+  const w = world({ media: [97, 98, 99], main: { body: lex(para("A."), up(97), para("B."), up(98)) } });
+  const r = await call(w, { bodyMarkdown: "A.\n\n![](cms-media:99)\n\nB.\n\n![](cms-media:98)" }, { convert: convertTo(para("A."), up(99), para("B."), up(98)), ...on });
+  assert.deepEqual([r.status, r.body.changed, r.body.version], [200, ["bodyMarkdown"], 5], JSON.stringify(r.body));
+  assert.deepEqual(treeIds(w.st.main.body), ["99", "98"]);
+  // The write committed (the post-write check passed inside the lock).
+  assert.equal(w.log.events.at(-1), "commit");
+});
+
+test("D5 ON + wide: the id gates before D5 still refuse another tenant's media, a missing id and more than 30 ids", async () => {
+  const on = { wideTenants: ["gcv"], bodyMediaNewTenants: ["gcv"] };
+  const base = { main: { body: lex(para("Text."), up(98)) } };
+  // Media 200 exists but belongs to tenant 2.
+  const wf = world({ ...base, media: [98], foreignMedia: [200] });
+  const rf = await call(wf, { bodyMarkdown: "Text.\n\n![](cms-media:98)\n\n![](cms-media:200)" }, { convert: convertTo(para("Text."), up(98), up(200)), ...on });
+  assert.deepEqual([rf.status, rf.body], [422, UNKNOWN_REF]);
+  assert.equal(wf.log.updates.length, 0);
+  // Media 201 does not exist at all.
+  const wm = world({ ...base, media: [98] });
+  const rm = await call(wm, { bodyMarkdown: "Text.\n\n![](cms-media:98)\n\n![](cms-media:201)" }, { convert: convertTo(para("Text."), up(98), up(201)), ...on });
+  assert.deepEqual([rm.status, rm.body], [422, UNKNOWN_REF]);
+  assert.equal(wm.log.updates.length, 0);
+  // 31 distinct ids ⇒ too_many (counted before any query).
+  const ids = Array.from({ length: 31 }, (_, i) => 300 + i);
+  const wt = world({ ...base, media: [98, ...ids] });
+  const rt = await call(wt, { bodyMarkdown: ["Text.", ...ids.map((i) => `![](cms-media:${i})`)].join("\n\n") }, { convert: convertTo(para("Text."), ...ids.map((i) => up(i))), ...on });
+  assert.deepEqual([rt.status, (rt.body.fields as Doc)?.bodyMarkdown, wt.log.updates.length], [422, "too_many", 0]);
+  // 30 distinct ids (the cap) pass.
+  const ids30 = ids.slice(0, 30);
+  const w30 = world({ ...base, media: ids30 });
+  const r30 = await call(w30, { bodyMarkdown: ["Text.", ...ids30.map((i) => `![](cms-media:${i})`)].join("\n\n") }, { convert: convertTo(para("Text."), ...ids30.map((i) => up(i))), ...on });
+  assert.equal(r30.status, 200, JSON.stringify(r30.body));
+  // An id above int4 ⇒ out_of_range.
+  const wo = world({ ...base, media: [98] });
+  const ro = await call(wo, { bodyMarkdown: "Text.\n\n![](cms-media:2147483648)" }, { convert: convertTo(para("Text.")), ...on });
+  assert.deepEqual([ro.status, (ro.body.fields as Doc)?.bodyMarkdown, wo.log.updates.length], [422, "out_of_range", 0]);
+  // A tree that does not hold exactly the checked ids (the converter dropped one) ⇒ unknown_ref.
+  const wd = world({ ...base, media: [98, 99] });
+  const rd = await call(wd, { bodyMarkdown: "Text.\n\n![](cms-media:98)\n\n![](cms-media:99)" }, { convert: convertTo(para("Text."), up(98)), ...on });
+  assert.deepEqual([rd.status, rd.body, wd.log.updates.length], [422, UNKNOWN_REF, 0]);
+});
+
+test("liveBodyMediaAllowed with 3 arguments: allowNew opens a new id, default false keeps D5", () => {
+  assert.equal(core.liveBodyMediaAllowed("a\n\n![](cms-media:6)", lex(up(5)), true), true);
+  assert.equal(core.liveBodyMediaAllowed("a\n\n![](cms-media:6)", lex(up(5)), false), false);
+  assert.equal(core.liveBodyMediaAllowed("a\n\n![](cms-media:6)", lex(up(5))), false);
+  assert.equal(core.liveBodyMediaAllowed("a\n\n![](cms-media:5)", lex(up(5)), false), true);
+  assert.equal(core.liveBodyMediaAllowed("no images", lex(up(5)), false), true);
+  assert.equal(core.liveBodyMediaAllowed("a\n\n![](cms-media:6)", null, true), true);
 });
 
 test("live write uses hubAuthor context, never hubWrite, never draft, never disableRevalidate", async () => {
@@ -463,7 +596,7 @@ test("computeEditLive returns feature_disabled without any DB read when the swit
 });
 
 test("view=edit live block carries populated values and cms-media tokens when live editable", async () => {
-  const media = (id: number, tenant = 1) => ({ id, tenant, url: `/api/media/file/m${id}.png`, alt: `alt ${id}`, width: 10, height: 8, credit: id === 50 ? "Cr" : null, focalX: id === 50 ? 30 : 50, focalY: id === 50 ? 70 : 50 });
+  const media = (id: number, tenant = 1) => ({ id, tenant, url: `/api/media/file/m${id}.png`, alt: `alt ${id}`, width: 10, height: 8, credit: id === 50 ? "Cr" : "Photo: Body Co", caption: id === 51 ? "A body caption" : null, focalX: id === 50 ? 30 : 50, focalY: id === 50 ? 70 : 50 });
   const display: Doc = {
     pillar: { id: 11, slug: "p-main" }, subSection: { id: 21, slug: "s-a" }, tags: [{ id: 1, slug: "t-a" }], countries: [{ id: 2, slug: "vietnam" }], cities: [],
     author: { id: 3 }, coAuthors: [{ id: 4 }], heroImage: media(50), leadImageCaption: "Cap", sponsor: null, deepDive: true,
@@ -487,8 +620,10 @@ test("view=edit live block carries populated values and cms-media tokens when li
   assert.deepEqual([(y.hero as Doc).id, (y.hero as Doc).credit, (y.bodyMedia as Doc[]).map((m) => m.id)], [50, "Cr", [51]]);
   // Hero focal point (10-11-26, N4): the hero carries focalX / focalY; body media do not.
   assert.deepEqual([(y.hero as Doc).focalX, (y.hero as Doc).focalY], [30, 70]);
-  assert.deepEqual(Object.keys(y.hero as Doc), ["id", "url", "alt", "width", "height", "credit", "focalX", "focalY"]);
-  assert.deepEqual(Object.keys((y.bodyMedia as Doc[])[0]!), ["id", "url", "alt", "width", "height"]);
+  assert.deepEqual(Object.keys(y.hero as Doc), ["id", "url", "alt", "width", "height", "caption", "credit", "focalX", "focalY"]);
+  assert.deepEqual(Object.keys((y.bodyMedia as Doc[])[0]!), ["id", "url", "alt", "width", "height", "caption", "credit"]);
+  // 14-12-26: caption + credit ride along (the hub prints the website's figcaption line).
+  assert.deepEqual([(y.hero as Doc).caption, (y.bodyMedia as Doc[])[0]!.caption, (y.bodyMedia as Doc[])[0]!.credit], [null, "A body caption", "Photo: Body Co"]);
   // The display read is ONE non-draft read with the edit select (gate reads: full main + latest).
   const shown = articleReads(w).filter((r) => r.depth === 2);
   assert.deepEqual([shown.length, "draft" in shown[0]!, shown[0]!.locale, shown[0]!.select === sel.HUB_ARTICLE_EDIT_SELECT], [1, false, "en", true]);
@@ -815,4 +950,27 @@ test("loadHubArticleEdit: a published engine article gets a live block (editable
     if (prev === undefined) delete process.env.HUB_LIVE_EDIT_WIDE_TENANTS;
     else process.env.HUB_LIVE_EDIT_WIDE_TENANTS = prev;
   }
+});
+
+test("hubBodyMedia (14-12-26): own-tenant body media with caption + credit, distinct, tree order; > 30 ⇒ empty", async () => {
+  const m = (id: number, tenant = 1, extra: Doc = {}) => ({ id, tenant, url: `/api/media/file/b${id}.jpg`, alt: `alt ${id}`, width: 4, height: 3, ...extra });
+  const doc: Doc = {
+    body: lex(
+      para("A."),
+      up(61, m(61, 1, { caption: "The new terminal", credit: "Photo: Arch Co" })),
+      up(62, m(62, 2, { caption: "other tenant" })),
+      up(63, m(63)),
+      up(61, m(61, 1, { caption: "The new terminal", credit: "Photo: Arch Co" })),
+      up(64),
+    ),
+  };
+  const r = sel.hubBodyMedia(doc, 1);
+  assert.equal(r.tooMany, false);
+  assert.deepEqual(r.media, [
+    { id: 61, url: "/api/media/file/b61.jpg", alt: "alt 61", width: 4, height: 3, caption: "The new terminal", credit: "Photo: Arch Co" },
+    { id: 63, url: "/api/media/file/b63.jpg", alt: "alt 63", width: 4, height: 3, caption: null, credit: null },
+  ]);
+  const many = sel.hubBodyMedia({ body: lex(...Array.from({ length: 31 }, (_, i) => up(100 + i, m(100 + i)))) }, 1);
+  assert.deepEqual([many.tooMany, many.media.length], [true, 0]);
+  assert.deepEqual(sel.hubBodyMedia({ body: null }, 1), { media: [], tooMany: false });
 });

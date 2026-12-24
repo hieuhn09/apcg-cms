@@ -18,6 +18,7 @@
 
 import { resolveArticleVideo, type ResolvedArticleVideo } from "@/lib/article-video";
 import type { HubBodyState } from "@/lib/hub-article-markdown";
+import type { HubEditMedia } from "@/lib/hub-article-edit-select";
 
 export const HUB_ARTICLE_DETAIL_SELECT = {
   id: true,
@@ -74,6 +75,12 @@ export interface HubArticleDetail {
   video: ResolvedArticleVideo | null;
   bodyMarkdown: string;
   bodyState: HubBodyState;
+  /**
+   * 14-12-26: the body pictures of THIS tenant in tree order, each with `caption` / `credit`
+   * so the hub prints the line the websites print under a body picture (`bodyMarkdown`
+   * carries only `![alt](url)`). `[]` when none, or more than 30 distinct (`hubBodyMedia`).
+   */
+  bodyMedia: HubEditMedia[];
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -107,7 +114,7 @@ function heroImage(v: unknown): HubArticleDetail["heroImage"] {
 export function sanitizeHubArticleDetail(
   doc: Record<string, unknown>,
   tenantSlug: string,
-  body: { bodyMarkdown: string; bodyState: HubBodyState },
+  body: { bodyMarkdown: string; bodyState: HubBodyState; bodyMedia: HubEditMedia[] },
 ): HubArticleDetail {
   return {
     id: doc.id as number | string,
@@ -132,5 +139,6 @@ export function sanitizeHubArticleDetail(
     video: resolveArticleVideo(doc),
     bodyMarkdown: body.bodyMarkdown,
     bodyState: body.bodyState,
+    bodyMedia: body.bodyMedia,
   };
 }

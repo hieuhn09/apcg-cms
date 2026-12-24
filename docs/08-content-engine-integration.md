@@ -72,10 +72,36 @@ Content-Type: application/json
 
 **Placement rule (07-12-26, owner).** Every image received (max 7) is used, minus fetch/validation/budget drops; nothing is "trimmed" any more. With M plain root paragraphs, up to 0 (M <= 2), 1 (3-4), 2 (5-6) or M-1 (M >= 7, i.e. long bodies get every image, at most one per gap between paragraphs) images go inline, evenly spread and never next to an existing upload; all other successful images are appended, in array order, as a consecutive gallery after the last root child. Node ids stay keyed by input index, so a refresh with the same inputs writes an identical body. Response shape unchanged.
 
+**Inline markers (10-12-26, PR inline body images phase 1, branch `claude/pr-inline-body-images`, NOT merged).** The engine can say exactly where each image goes. A body without markers keeps the rule above, unchanged.
+
+- Marker: a standalone paragraph `![](body-image:N)` in `body_markdown`. N is the 1-based
+  index into the RAW `bodyImages` array as sent (before malformed or duplicate items are
+  dropped). The whole line must match `^!\[\]\(body-image:([A-Za-z0-9_-]{1,64})\)$`; lines
+  are split on `\n` only; the line above and the line below must be empty (or the start/end
+  of the body); it must sit outside ``` / ~~~ fences. A repeated key keeps the first.
+- Marker mode runs only when ALL hold: at least one valid marker, non-empty `bodyImages`,
+  the tenant in `ENGINE_BODY_IMAGES_TENANTS`, and a non-empty `ENGINE_BODY_IMAGES_URL_HOSTS`.
+  Each named image is fetched with the same strict fetch and budget and lands exactly at
+  its marker. An image with no marker is not placed (code `trimmed`). A marker naming a
+  dropped or out-of-range item is removed (code `invalid_item`). A failed fetch, or the
+  deadline, removes its marker line.
+- Always, in every tenant and mode, before conversion: marker lines, any other
+  `body-image:` text, and any engine line shaped like a hub media token
+  (`![<any alt>](cms-media:<id>)`) are removed. `readMin` is counted on that cleaned text.
+  `POST /api/engine/translation` cleans its `body_markdown` the same way.
+- Safety net: the stored body may only reference upload ids that this request fetched or
+  reused. If the inline conversion throws, or that check fails, Central converts the
+  cleaned text plainly and places the images it already fetched by the old rule (no
+  refetch), logs `[body-images] tenant <slug>: inline placement failed (<reason>); used the
+  auto placement instead` (no URL), and answers `mode: "fallback"`.
+- Response and `detail.bodyImages` gain `mode`: `inline` (markers), `auto` (old rule) or
+  `fallback`. `dropped` stays `received - placed`; `invalid_item` markers name items that
+  are not in `received`, so they show only in `reasons`.
+
 
 ```json
 "bodyImages": [
-  { "url": "https://<engine-storage-host>/…/1.jpg", "credit": "Photo by Jane Doe / Source", "alt": "Neutral description" }
+  { "url": "https://<engine-storage-host>/…/1.jpg", "credit": "Photo by Jane Doe / Source", "alt": "Neutral description", "caption": "Optional caption shown under the picture" }
 ]
 ```
 
@@ -83,7 +109,7 @@ Content-Type: application/json
   `ENGINE_BODY_IMAGES_URL_HOSTS` is non-empty (empty host list = fail-closed: nothing is
   looked up or fetched). Both are read on every call; change + Redeploy.
 - Item rules: `url` http(s) ≤ 2048 chars, `credit` ≤ 300, `alt` ≤ 200 (both trimmed,
-  non-empty). A malformed item is dropped on its own; duplicate URLs keep the first;
+  non-empty), optional `caption` ≤ 500. A malformed item is dropped on its own; duplicate URLs keep the first;
   more than 7 ⇒ the first 7. Never a 400.
 - `url` MUST be a stable public URL (no signed/expiring query): the dedupe key is
   sha256 of the trimmed URL string, so a different URL means a new Media.
@@ -94,10 +120,17 @@ Content-Type: application/json
   refused, 5 MB cap (streamed), only `image/jpeg`, `image/png`, `image/webp` (magic bytes
   checked; GIF/SVG refused), 16 MP pixel cap for every type (the hero keeps its own caps). Bytes are stored as received: Central
   does not re-encode, rotate or strip EXIF (the engine normalises before storing).
-- Media: tenant-scoped, `prefix` = tenant slug, `alt` + `credit` from the item, no
-  caption, filename `bodyimg-<sha256 32 hex>.<jpeg|png|webp>`. An existing Media with that
-  name is reused without a fetch; only an EMPTY `alt`/`credit` is filled from the item,
-  a non-empty value (e.g. edited in /admin) is never overwritten.
+- Optional `caption` per item (14-12-26): a string, whitespace collapsed and trimmed,
+  at most 500 characters. Empty or not a string ⇒ ignored. Over 500 ⇒ the caption is
+  dropped and the image is still placed (never a 400). The websites print it under the
+  picture as `{caption} Credit: …`.
+- Media: tenant-scoped, `prefix` = tenant slug, `alt` + `credit` (+ `caption` when sent)
+  from the item, filename `bodyimg-<sha256 32 hex>.<jpeg|png|webp>`. An existing Media with that
+  name is reused without a fetch; only an EMPTY `alt`/`credit`/`caption` is filled from the item,
+  a non-empty value (e.g. edited in /admin) is never overwritten. A caption changed later
+  by the engine therefore does not update an already reused Media: edit it in /admin.
+- Editing a Media's `caption`, `credit`, `alt` or focal point in /admin refreshes the
+  tenant's article pages (`articles:all` webhook, every tenant).
 - Body Media are created under the engine's `create_article` permission, exactly like
   the intake hero (no separate media permission). The host allow-list is ONE list
   shared by every enabled tenant.
@@ -111,13 +144,14 @@ Content-Type: application/json
 - Upload node ids are keyed on the input index of the image, so a partial failure does
   not change the ids of the other images.
 - Refresh (same `engineDraftId`): the body is rebuilt from markdown and the images are
-  placed again (reused, not duplicated); a locked `body` is not touched and no image
-  is fetched. Refreshing while the switch is OFF rebuilds the body WITHOUT images.
+  placed again (reused, not duplicated); a locked `body` is not touched, not converted
+  and no image is fetched (the lock is decided before any image work). Refreshing while
+  the switch is OFF rebuilds the body WITHOUT images.
 - Any per-image failure drops that image; the article is still created/refreshed.
   The `engine_write_accepted` activity row then carries `detail.bodyImages` (counts and
   per-index drop codes, no URLs, no credits), and the response carries
-  `"bodyImages": { "placed": n, "dropped": n, "reasons": { "<code>": n } }` (counts and
-  codes only). When the step did not run, neither appears.
+  `"bodyImages": { "placed": n, "dropped": n, "reasons": { "<code>": n }, "mode": "inline|auto|fallback" }`
+  (counts and codes only). When the step did not run, neither appears.
 - An enabled tenant with images but an empty host list logs one warn
   (`[body-images] … ENGINE_BODY_IMAGES_URL_HOSTS is empty`, no URL).
 - `ENGINE_BODY_IMAGES_ALLOW_LOCAL=true` relaxes http/loopback/explicit ports for the local probe only
@@ -131,12 +165,47 @@ Content-Type: application/json
 | 200 | `{ ok:true, articleId, status:"refreshed", skippedLockedFields }` | engine-owned draft refreshed |
 | 409 | `{ ok:false, status:"conflict", reason:"human_edited_content_not_overwritten", articleId }` | a human edited it — not overwritten |
 | 409 | `{ ok:false, status:"conflict", reason:"version_mismatch", currentVersion }` | `expectedVersion` stale |
+| 400 | `{ ok:false, status:"bad_request", reason:"missing byline (required author)" }` | create path only: `byline` absent, empty or blank. The one exception is a press release under the press-release exception below (`pressRelease: true` + the tenant's Press Room), which is created with no author. Other 400s: `invalid JSON body`, `missing: <fields>`, `could not derive slug` |
 | 401 | `{ ok:false, status:"unauthorized" }` | bad/suspended token |
 | 403 | `{ ok:false, status:"forbidden", reason }` | tenant/action not allowed |
 | 422 | `{ ok:false, status:"unprocessable", reason }` | feature disabled / unknown pillar |
 | 422 | `{ ok:false, status:"unprocessable", reason:"pillar not writable by engine: <slug>" }` | the pillar is engine-blocked for this tenant (`ENGINE_BLOCKED_PILLARS`: GCV `exclusive` and `pressroom`, BriefAsia `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost (`gtp`) `press-room` (its `events-awards` was blocked too until the owner reopened it for the engine on 02-12-26), VowAsia (`vowasia`) `press-room`, `real-weddings` and `directory`, Asia Economic Review (`aer`) `long-view`, `interviews` and `in-focus`, AsiaGolfReview (`agr`) `course-reviews`, `rankings` and `press-room`, AsiaMaterialsBrief (`amb`) `press-room`, Pressroom / Press Room articles come only from editors); the check is on the PRIMARY `pillarSlug` only (an agr `golf-travel` primary with `sections:["rankings"]` is not blocked by it); case/whitespace-insensitive match (the reason prints the normalised slug); applies to create AND refresh |
 | 422 | `{ ok:false, status:"unprocessable", reason:"pillar rule: \"<slug>\" is a single-home pillar: …" }` | single-home pillar rule (`SINGLE_HOME_PILLARS`, BriefAsia `pressroom`, GCV `pressroom`, WAD `pressroom` (since 20-10-26), Opentechwire (`dtw`) `pressroom` (since 04-11-26), GlobalTravelPost `gtp` `press-room`, VowAsia `vowasia` `press-room`, AsiaGolfReview `agr` `press-room` and AsiaMaterialsBrief `amb` `press-room`; gtp `events-awards` is not single-home): a Pressroom item may carry no other `sections[]` entry (an entry equal to the primary is ignored; for a single-home primary an unknown slug is refused too), no `subSectionSlug` / `subSectionSlugs[]` / `secondarySubSections`; and no article may list `pressroom` in `sections[]` (case/whitespace-insensitive). Checked before the idempotency lookup, so it applies to create AND refresh; logged as `integration_error`. Terminal: fix the payload, do not retry. `secondaryPillarSlugs` is never checked (ignored by intake) |
 | 5xx | `{ ok:false, status:"error" }` | transient — safe to retry |
+
+**Press-release exception (PR lane, owner decision 14-12-26).** Press releases that the
+content engine's PR lane writes (packages from the Email Engine) default to the tenant's Press
+Room. The engine may write that otherwise engine-blocked pillar ONLY when the body carries
+`pressRelease: true` (boolean `true`, nothing else) AND `pillarSlug` is EXACTLY the tenant's
+single-home pillar (`SINGLE_HOME_PILLARS`: `pressroom` for brief-asia, gcv, wad, dtw, abb;
+`press-room` for gtp, vowasia, agr, amb, asn). The single-home rules still apply after the
+gate (no `sections[]` entry other than the primary, no sub-section, no `secondarySubSections`:
+422 `pillar rule: ...`). Every other engine-blocked pillar (GCV `exclusive`, AGR
+`course-reviews` / `rankings`, ASN `columns` / `explainers` / `the-brief` outside the daily brief,
+VowAsia `real-weddings` / `directory`, AER) stays 422 even with the flag; a tenant without a
+single-home pillar has no exception. `pressRelease` is ignored for every other pillar. Refresh
+never changes the pillar of an existing article, so an editor who moved a press release to
+another section keeps it there (and a human-edited article answers 409 anyway). Code:
+`isEnginePressReleaseException` in `src/lib/constants.ts`; test `npm run test:engine-press`.
+Rollout: deploy Central BEFORE the content engine starts sending `pressRelease` (an older
+Central answers 422 `pillar not writable by engine: pressroom`).
+
+**Press releases have no author (owner decision 15-12-26).** A press release filed under the
+exception above may come with an empty `byline` (absent, `""`, blank or not a string). It is
+then created with NO author: Central looks up and creates no author record, and the public
+API returns `"author": null`. The Articles author rule already makes the author optional for a
+single-home (Press Room) primary pillar, so the article saves and publishes as usual; moving
+it later to an ordinary section requires an author again. A press release that DOES carry a
+non-empty `byline` keeps the old behaviour (author matched by exact name, else created). Every
+other engine create with an empty byline still answers 400 `missing byline (required author)`,
+including an ordinary pillar sent with `pressRelease: true`. Refresh never reads the byline
+and never changes the author. Code: `engineIntakeAuthorStep` in
+`src/lib/engine-intake-author.ts` (it reuses `isEnginePressReleaseException`, no second copy
+of the rule); test `npm run test:engine-press`. Rollout: deploy Central BEFORE the content
+engine stops sending a byline for press releases (an older Central answers 400 and the
+article ends in `publish_failed`). Each website must render a Press Room article with
+`author: null` (Central sends `null`, never a placeholder name); check the web apps before
+the engine change goes live.
 
 ### GlobalTravelPost (`gtp`) notes
 

@@ -33,6 +33,11 @@
  *     `origin`; only when the main row is a manual draft is the LATEST draft read,
  *     and only then do `article.*` and `bodyMarkdown` come from that latest read.
  *   - `PATCH` — update one hub-authored draft (src/lib/hub-author-handlers.ts).
+ *
+ * 14-12-26 (additive keys only): `article.bodyMedia` = this tenant's body pictures with
+ * `caption` + `credit` (`hubBodyMedia`), and every `HubEditMedia` (`edit.hero`,
+ * `edit.bodyMedia`) carries `caption` + `credit`, so the hub prints the line the websites
+ * print under a picture.
  */
 
 import { getPayload } from "payload";
@@ -49,7 +54,7 @@ import { json } from "@/lib/http";
 import { isHubArticleId } from "@/lib/hub-article-id";
 import { logActivity } from "@/lib/activity";
 import { toId } from "@/access/helpers";
-import { HUB_ARTICLE_EDIT_MAIN_SELECT, applyBodyTokenFallback, loadHubArticleEdit, withholdForeignHero, type HubArticleEdit } from "@/lib/hub-article-edit-select";
+import { HUB_ARTICLE_EDIT_MAIN_SELECT, applyBodyTokenFallback, hubBodyMedia, loadHubArticleEdit, withholdForeignHero, type HubArticleEdit } from "@/lib/hub-article-edit-select";
 import { handleHubDraftUpdate } from "@/lib/hub-author-handlers";
 
 /** Two conversions at most per PATCH (stored body round trip + new body), each ≤ T. */
@@ -178,11 +183,12 @@ export async function GET(
     });
   }
 
-  // 7. Fresh object, allowlisted fields only.
-  return json(
-    edit
-      ? { ok: true, article: sanitizeHubArticleDetail(doc, tenant.slug, { bodyMarkdown: body.bodyMarkdown, bodyState: body.bodyState }), edit }
-      : { ok: true, article: sanitizeHubArticleDetail(doc, tenant.slug, { bodyMarkdown: body.bodyMarkdown, bodyState: body.bodyState }) },
-    200,
-  );
+  // 7. Fresh object, allowlisted fields only. `bodyMedia` (14-12-26): this tenant's body
+  //    pictures with caption + credit, from the same doc the Markdown came from.
+  const article = sanitizeHubArticleDetail(doc, tenant.slug, {
+    bodyMarkdown: body.bodyMarkdown,
+    bodyState: body.bodyState,
+    bodyMedia: hubBodyMedia(doc, tenant.id).media,
+  });
+  return json(edit ? { ok: true, article, edit } : { ok: true, article }, 200);
 }

@@ -103,7 +103,7 @@ describe("generic builder unchanged", () => {
 // Review fixes R1-R3 (plan article-isr-long-ttl_09-12-26 §Review Fixes, E16-E21)
 // ---------------------------------------------------------------------------
 import { postRevalidate, revalidateTaxonomyHooks } from "./revalidate";
-import { makeMediaTextRevalidate, mediaTextChanged } from "./media-text-revalidate";
+import { makeMediaRevalidate, mediaRenderedFieldsChanged } from "./media-revalidate";
 import { payloadBodyImagesDeps } from "../lib/intake-body-images-core";
 
 describe("R1 previousSlug claim (same-save rename)", () => {
@@ -216,9 +216,11 @@ describe("R2 postRevalidate bounded retry", () => {
   });
 });
 
-describe("R3 media text revalidate", () => {
+// Since the merge of main (14-12-26 `media-revalidate.ts`) ONE Media hook covers focal AND text; the
+// separate `media-text-revalidate.ts` of this branch was dropped as a duplicate (it sent a second webhook).
+describe("R3 media text revalidate (unified media hook)", () => {
   const posts: Array<Record<string, unknown>> = [];
-  const hook = makeMediaTextRevalidate({
+  const hook = makeMediaRevalidate({
     findTenant: async () => ({ id: 1, slug: "brief-asia", frontendUrl: "https://fe.example" }) as never,
     post: async (_p, _t, body) => { posts.push(body); },
   });
@@ -231,25 +233,24 @@ describe("R3 media text revalidate", () => {
     });
   }
   it("localized object compare", () => {
-    assert.equal(mediaTextChanged({ alt: { en: "a", vi: "b" } }, { alt: { en: "a", vi: "b" } }), false);
-    assert.equal(mediaTextChanged({ alt: { en: "a", vi: "c" } }, { alt: { en: "a", vi: "b" } }), true);
+    assert.equal(mediaRenderedFieldsChanged({ alt: { en: "a", vi: "b" } }, { alt: { en: "a", vi: "b" } }), false);
+    assert.equal(mediaRenderedFieldsChanged({ alt: { en: "a", vi: "c" } }, { alt: { en: "a", vi: "b" } }), true);
   });
-  it("no fire: unchanged, focal-only, create, disableRevalidate", async () => {
+  it("no fire: unchanged, create, disableRevalidate", async () => {
     await call(hook, { doc: m({}), previousDoc: m({}), operation: "update", req: req() });
-    await call(hook, { doc: m({ focalX: 10 }), previousDoc: m({}), operation: "update", req: req() });
     await call(hook, { doc: m({ alt: "n" }), operation: "create", req: req() });
     await call(hook, { doc: m({ alt: "n" }), previousDoc: m({}), operation: "update", req: req({ disableRevalidate: true }) });
     assert.equal(posts.length, 0);
   });
   it("thrown error is caught", async () => {
-    const bad = makeMediaTextRevalidate({ findTenant: async () => { throw new Error("db"); } });
+    const bad = makeMediaRevalidate({ findTenant: async () => { throw new Error("db"); } });
     const doc = m({ alt: "n" });
     assert.equal(await call(bad, { doc, previousDoc: m({}), operation: "update", req: req() }), doc);
   });
-  it("Media collection registers the text hook after the focal hook", async () => {
+  it("Media collection registers ONE media revalidate hook (no second text hook)", async () => {
     const { Media } = await import("../collections/Media");
     const names = (Media.hooks!.afterChange ?? []).length;
-    assert.equal(names, 3);
+    assert.equal(names, 2);
   });
 });
 

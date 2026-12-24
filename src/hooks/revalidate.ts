@@ -93,7 +93,7 @@ function describeAttempt(a: Attempt, timeoutMs: number): string {
 }
 
 /**
- * Exported 10-11-26 for the guarded Media focal hook (`src/hooks/media-focal-revalidate.ts`).
+ * Exported 10-11-26 for the Media hook (`src/hooks/media-revalidate.ts`, renamed 14-12-26).
  *
  * Review fix R2 (10-12-26): bounded retry. At most 2 attempts; attempt 2 runs only after a thrown
  * network error, a `TimeoutError`, or HTTP >= 500 (incl. 503), after a 400 ms backoff, and only if
