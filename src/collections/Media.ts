@@ -47,6 +47,8 @@ export const Media: CollectionConfig = {
     beforeChange: [rememberSignedFilename],
     // mediaRevalidate (14-12-26, was mediaFocalRevalidate): refresh the tenant's reader when a
     // rendered field (focal, caption, credit, alt) really changes; never throws (see the hook file).
+    // It is also the hook review fix R3 of brief-asia-web plan article-isr-long-ttl_09-12-26 needs:
+    // an alt/caption/credit edit sends {tags:["articles:all"]} with no slug (one webhook, not two).
     afterChange: [verifyClientUpload, mediaRevalidate],
   },
   upload: {

@@ -281,7 +281,8 @@ export function payloadBodyImagesDeps(payload: Payload, tenantId: Id, tenantSlug
       return d ? { id: d.id, alt: d.alt ?? null, credit: d.credit ?? null, caption: d.caption ?? null } : null;
     },
     update: async (id, data) => {
-      // No Media webhook here: the intake's own article write right after posts `articles:all`.
+      // No Media webhook here (E19): the intake's own article write right after posts `articles:all`.
+      // Without the flag every reuse-fill would send a tenant-wide media flush (media-revalidate).
       await scopedUpdate({ payload, collection: "media", tenantId, id, data, context: { disableRevalidate: true } });
     },
     upload: (img, o) =>
