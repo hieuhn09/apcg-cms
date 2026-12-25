@@ -10,7 +10,8 @@
  *   liveBodyMediaNewTenants — `HUB_LIVE_BODY_MEDIA_NEW_TENANTS` (published-body-images P3): a WIDE
  *                       tenant listed here may put a NEW media of the tenant into a live body (D5)
  *   liveMediaMetaTenants — `HUB_LIVE_MEDIA_META_TENANTS` (published-body-images P2): the switch of
- *                       `PATCH /api/hub/articles/{id}/live/media/{mediaId}` (alt / caption / credit)
+ *                       `PATCH /api/hub/articles/{id}/live/media/{mediaId}` (alt / caption / credit
+ *                       of the live article's hero or of a body image)
  *   liveGateReason    — the live gate on (main, latest) (D2; `wide` opens engine / CMS-hand articles)
  *   parseLiveBody     — the nested `/live` body → the flat PATCH parser (D3 / D4; slug only)
  *   liveLockedReason  — the media / flags locks, AFTER the tenant is known (wide ⇒ none)

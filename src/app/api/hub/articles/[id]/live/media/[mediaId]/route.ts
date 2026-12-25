@@ -1,6 +1,7 @@
 /**
  * PATCH /api/hub/articles/{id}/live/media/{mediaId} — edit the alt / caption / credit of ONE
- * image of a published article's live body (content-engine program published-body-images P2).
+ * image of a published article: its hero or an image of its live body (content-engine program
+ * published-body-images P2). Any other media ⇒ 422 `media_not_in_body`.
  * Body `{tenant, actor, expected:{alt, caption, credit}, fields:{alt, caption, credit},
  * confirmShared?}`. Writes the shared `media` row only (never the article); other articles
  * using it change too, so the first call answers 409 `shared_media` when they exist and

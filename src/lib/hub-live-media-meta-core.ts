@@ -1,5 +1,5 @@
 /**
- * Hub LIVE edit of a body image's alt / caption / credit —
+ * Hub LIVE edit of the alt / caption / credit of an article's hero or of a body image —
  * `PATCH /api/hub/articles/{id}/live/media/{mediaId}` (content-engine program
  * published-body-images P2; CMS plan
  * process/general-plans/active/hub-live-body-images-edit_PLAN_16-12-26.md). The pure part
@@ -23,11 +23,12 @@
  *   → `id` and `mediaId` positive ints ≤ int4 (404 not_found, the article body)
  *   → gate 1 = the live route's `readGate` with `wide` (404; 422 not_live_editable origin |
  *     scheduled | status | not_hub_authored; 409 draft_diverged)
- *   → the media id is an upload node of the LIVE body, any depth (`uploadIdsInTree(main.body)`;
- *     else 422 `{ok:false, status:"media_not_in_body"}`)
+ *   → the media id is the LIVE article's `heroImage` OR an upload node of the LIVE body, any
+ *     depth (`uploadIdsInTree(main.body)`); neither ⇒ 422 `{ok:false, status:"media_not_in_body"}`
+ *     (frozen string: the deployed hub parses it; the name predates the hero, 25-12-26)
  *   → `withHubArticleLock({tenantId, articleId})` (advisory lock, ONE transaction; busy ⇒ 503)
  *     and inside it: `lockMediaRow` = `SELECT 1 FROM media WHERE id = $1 FOR NO KEY UPDATE` on
- *     the transaction's session → gate 2 + the in-body check again → the media of THIS tenant,
+ *     the transaction's session → gate 2 + the hero / body check again → the media of THIS tenant,
  *     `locale: "en"`, depth 0, on the transaction (404 not_found "media not found for tenant")
  *     → stored values vs `expected` (trim, null = blank; 409 media_conflict + `current`)
  *     → changed keys; none ⇒ 200 `changed: []`, no write, no usage count
@@ -41,7 +42,8 @@
  *   After the lock returned 200 WITH a write: ONE ActivityLog row `human_edit` (an enum value
  *   that exists; a new value would need a migration), target `media`, detail
  *   `{via:"hub-live-media-meta", action:"media_meta", articleId, fields, before, after, usage,
- *   confirmedShared, actor:{role, id?}}` (no e-mail). `logActivity` never throws.
+ *   confirmedShared, hero?, actor:{role, id?}}` (no e-mail; `hero: true` only when the media is
+ *   the article's hero at gate 2, else the key is absent). `logActivity` never throws.
  *
  * Gate 2 reads the article via `findMain` outside the transaction (as `readGate` does); the
  * article row is not locked here because it is not written: the advisory lock serializes hub
@@ -167,10 +169,16 @@ export interface HubLiveMediaMetaDeps {
 
 const defaultGetPayload = () => getPayload({ config });
 
-const inBody = (main: Doc, mediaId: number): boolean => uploadIdsInTree(main.body).includes(String(mediaId));
+/** The media is the article's hero. `heroImage` may be a bare id, a populated doc or `null`. */
+const isHero = (main: Doc, mediaId: number): boolean => String(toId(main.heroImage)) === String(mediaId);
+
+/** The media is shown by the LIVE article: its hero, or an upload node of its body (any depth). */
+const inArticle = (main: Doc, mediaId: number): boolean => isHero(main, mediaId) || uploadIdsInTree(main.body).includes(String(mediaId));
 
 /** What the lock block did, for the activity row written after the commit. */
 interface Written {
+  /** The media is the article's hero (gate 2's main row). */
+  hero: boolean;
   changed: HubMediaMetaKey[];
   before: HubMediaMeta;
   after: HubMediaMeta;
@@ -214,10 +222,10 @@ export async function handleHubLiveMediaMetaWith(
     const articleId = Number(id);
     const mediaId = Number(rawMediaId);
 
-    // Gate 1 (the live route's gate) + the media must be an image of the LIVE body.
+    // Gate 1 (the live route's gate) + the media must be the LIVE article's hero or in its body.
     const g1 = await readGate(payload, articleId, tenant, findMain, wide);
     if (!g1.ok) return g1.response;
-    if (!inBody(g1.main, mediaId)) return mediaNotInBody();
+    if (!inArticle(g1.main, mediaId)) return mediaNotInBody();
 
     let written: Written | null = null;
     const res = await (deps?.lock ?? withHubArticleLock)({ tenantId: tenant.id, articleId }, async (lk) => {
@@ -245,6 +253,7 @@ export async function handleHubLiveMediaMetaWith(
           after: w.after,
           usage: w.usage,
           confirmedShared: v.confirmShared,
+          ...(w.hero ? { hero: true } : {}),
           actor: v.actor.id === undefined ? { role: v.actor.role } : { role: v.actor.role, id: v.actor.id },
         },
       });
@@ -264,7 +273,7 @@ export async function handleHubLiveMediaMetaWith(
     await (deps?.lockMedia ?? lockMediaRow)(payload, mediaId, lk.req);
     const g2 = await readGate(payload, articleId, tenant, findMain, wide, lk.req);
     if (!g2.ok) return fail(g2.response);
-    if (!inBody(g2.main, mediaId)) return fail(mediaNotInBody());
+    if (!inArticle(g2.main, mediaId)) return fail(mediaNotInBody());
 
     const findMedia = deps?.findMedia ?? defaultFindMedia;
     const doc = await findMedia(payload, mediaId, lk.req);
@@ -309,7 +318,7 @@ export async function handleHubLiveMediaMetaWith(
     return {
       ok: true,
       value: liveMediaOk({ id: articleId, tenant: tenant.slug, mediaId, changed, usage, media: after }),
-      written: { changed, before, after, usage },
+      written: { hero: isHero(g2.main, mediaId), changed, before, after, usage },
     };
   }
 }

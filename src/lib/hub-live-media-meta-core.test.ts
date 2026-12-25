@@ -33,6 +33,7 @@ const MEDIA_ID = 9;
 const OLD = { alt: "Old alt", caption: "Old caption", credit: "Old credit" };
 const NEW = { alt: "New alt", caption: "Old caption", credit: "Old credit" };
 const BODY = lex(para("Live body."), up(MEDIA_ID), para("More."));
+const NO_IMAGE = lex(para("No image."));
 const dialect = new PgDialect();
 const render = (q: unknown) => dialect.sqlToQuery(q as never);
 
@@ -419,9 +420,9 @@ test("gate 2 (inside the lock) refuses an article that changed after gate 1", as
   assert.equal(mediaUpdates(w).length, 0);
 });
 
-// ── Media in the body / of the tenant ────────────────────────────────────────
+// ── Media in the article (hero or body) / of the tenant ──────────────────────
 
-test("media not in the live body ⇒ 422 media_not_in_body before the lock", async () => {
+test("media neither the hero nor in the live body ⇒ 422 media_not_in_body before the lock", async () => {
   const w = world({ main: { body: lex(para("No image.")) } });
   const r = await call(w);
   assert.deepEqual([r.status, r.body], [422, { ok: false, status: "media_not_in_body" }]);
@@ -429,9 +430,106 @@ test("media not in the live body ⇒ 422 media_not_in_body before the lock", asy
   // another media id in the body does not count
   const w2 = world({ main: { body: lex(up(10)) }, media: { 10: { id: 10, tenant: 1, ...OLD } } });
   assert.equal((await call(w2)).body.status, "media_not_in_body");
-  // the hero is not the body
-  const w3 = world({ main: { body: lex(para("x")), heroImage: MEDIA_ID } });
-  assert.equal((await call(w3)).body.status, "media_not_in_body");
+  // another hero does not count either; nor does no hero at all
+  for (const heroImage of [10, "10", { id: 10 }, { id: null }, {}, null, undefined]) {
+    const w3 = world({ main: { body: NO_IMAGE, heroImage }, media: { 10: { id: 10, tenant: 1, ...OLD } } });
+    const r3 = await call(w3);
+    assert.deepEqual([r3.status, r3.body], [422, { ok: false, status: "media_not_in_body" }], JSON.stringify(heroImage));
+    assert.equal(w3.log.events.includes("lock"), false);
+    assert.equal(mediaUpdates(w3).length, 0);
+  }
+});
+
+test("hero-only media (bare id, numeric string, populated doc) ⇒ 200, only the changed keys written", async () => {
+  for (const heroImage of [MEDIA_ID, String(MEDIA_ID), { id: MEDIA_ID, alt: "Old alt" }, { id: String(MEDIA_ID) }]) {
+    const w = world({ main: { body: NO_IMAGE, heroImage } });
+    const r = await call(w);
+    assert.deepEqual([r.status, r.body], [200, { ok: true, id: 5, tenant: "gcv", mediaId: MEDIA_ID, changed: ["alt"], usage: 0, media: NEW }], JSON.stringify(heroImage));
+    const ups = mediaUpdates(w);
+    assert.equal(ups.length, 1);
+    assert.equal(ups[0]!.id, MEDIA_ID);
+    assert.deepEqual(ups[0]!.data, { alt: "New alt", tenant: 1 });
+    assert.equal(ups[0]!.locale, "en");
+    assert.equal(ups[0]!.req, LOCK_REQ);
+    // The article row is never written: the hero itself is not replaced.
+    assert.equal(w.log.updates.filter((x) => x.collection === "articles").length, 0);
+    assert.equal(w.log.events.at(-1), "commit");
+  }
+});
+
+test("hero media: ActivityLog detail carries hero: true; a body image's detail has no hero key", async () => {
+  const w = world({ main: { body: NO_IMAGE, heroImage: MEDIA_ID } });
+  assert.equal((await call(w)).status, 200);
+  assert.equal(activity(w).length, 1);
+  assert.deepEqual(activity(w)[0]!.detail, {
+    via: "hub-live-media-meta",
+    action: "media_meta",
+    articleId: 5,
+    fields: ["alt"],
+    before: OLD,
+    after: NEW,
+    usage: 0,
+    confirmedShared: false,
+    hero: true,
+    actor: { role: "editor" },
+  });
+  // in the body, with another hero
+  const w2 = world({ main: { heroImage: 10 } });
+  assert.equal((await call(w2)).status, 200);
+  assert.equal("hero" in (activity(w2)[0]!.detail as Doc), false);
+});
+
+test("media both the hero and in the body ⇒ 200; one of the two gone at gate 2 ⇒ still 200", async () => {
+  const w = world({ main: { heroImage: MEDIA_ID } });
+  const r = await call(w);
+  assert.deepEqual([r.status, r.body.changed], [200, ["alt"]]);
+  assert.equal(mediaUpdates(w).length, 1);
+  assert.equal((activity(w)[0]!.detail as Doc).hero, true);
+  // hero replaced after gate 1, still a body image: written, logged as a body image
+  const w2 = world({ main: { heroImage: MEDIA_ID }, mainLater: { heroImage: 10 } });
+  assert.equal((await call(w2)).status, 200);
+  assert.equal("hero" in (activity(w2)[0]!.detail as Doc), false);
+  // removed from the body after gate 1, still the hero
+  const w3 = world({ main: { heroImage: MEDIA_ID }, mainLater: { body: NO_IMAGE } });
+  assert.equal((await call(w3)).status, 200);
+});
+
+test("hero replaced or removed between gate 1 and gate 2 ⇒ 422 media_not_in_body inside the lock, no write", async () => {
+  for (const later of [10, { id: 10 }, null]) {
+    const w = world({ main: { body: NO_IMAGE, heroImage: MEDIA_ID }, mainLater: { heroImage: later } });
+    const r = await call(w);
+    assert.deepEqual([r.status, r.body], [422, { ok: false, status: "media_not_in_body" }], JSON.stringify(later));
+    assert.ok(w.log.events.includes("lock"), "gate 1 passed");
+    assert.equal(w.log.events.at(-1), "kill");
+    assert.equal(mediaUpdates(w).length, 0);
+    assert.equal(activity(w).length, 0);
+  }
+});
+
+test("hero media used by another article ⇒ 409 shared_media, then 200 with confirmShared", async () => {
+  const main = { body: NO_IMAGE, heroImage: MEDIA_ID };
+  const w = world({ main, usage: 1 });
+  const r = await call(w);
+  assert.deepEqual([r.status, r.body], [409, { ok: false, status: "shared_media", usage: 1 }]);
+  assert.equal(mediaUpdates(w).length, 0);
+  assert.equal(w.log.events.at(-1), "kill");
+  // The count excludes THIS article, so its own hero never asks for the second confirmation.
+  const usageSql = w.log.sql.find((q) => q.sql.includes("count(*)"))!;
+  assert.deepEqual(usageSql.params.slice(0, 3), [1, 5, MEDIA_ID]);
+  const w2 = world({ main, usage: 1 });
+  const r2 = await call(w2, { body: reqBody({ confirmShared: true }) });
+  assert.deepEqual([r2.status, r2.body], [200, { ok: true, id: 5, tenant: "gcv", mediaId: MEDIA_ID, changed: ["alt"], usage: 1, media: NEW }]);
+  assert.equal(mediaUpdates(w2).length, 1);
+});
+
+test("hero media of another tenant or missing ⇒ 404 (media reason), nothing written", async () => {
+  for (const doc of [{ id: MEDIA_ID, tenant: 2, ...OLD }, undefined]) {
+    const w = world({ main: { body: NO_IMAGE, heroImage: MEDIA_ID }, media: { [MEDIA_ID]: doc } });
+    const r = await call(w);
+    assert.deepEqual([r.status, r.body], [404, { ok: false, status: "not_found", reason: "media not found for tenant" }]);
+    assert.equal(mediaUpdates(w).length, 0);
+    assert.equal(w.log.events.at(-1), "kill");
+  }
 });
 
 test("media removed from the body between gate 1 and gate 2 ⇒ 422 media_not_in_body inside the lock", async () => {
