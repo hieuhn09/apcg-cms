@@ -1,7 +1,7 @@
 /**
  * hub-live-media-meta-pure — the PURE part of `PATCH /api/hub/articles/{id}/live/media/{mediaId}`
- * (hub live edit of a body image's alt / caption / credit; content-engine program
- * published-body-images P2, CMS plan
+ * (hub live edit of the alt / caption / credit of an article's hero or of a body image;
+ * content-engine program published-body-images P2, CMS plan
  * process/general-plans/active/hub-live-body-images-edit_PLAN_16-12-26.md). No I/O.
  *
  * Owned here: the body parser (400 structure, 422 `invalid`), value normalization, the diff,
@@ -199,7 +199,7 @@ export const liveMediaLiveDisabled = () => json({ ok: false, status: "feature_di
 export const liveMediaMetaDisabled = () => json({ ok: false, status: "feature_disabled", reason: "live media edit disabled for tenant" }, 403);
 /** 404: the media is missing or belongs to another tenant. */
 export const liveMediaNotFound = () => json({ ok: false, status: "not_found", reason: "media not found for tenant" }, 404);
-/** 422: the media id is not an upload node of the live body. */
+/** 422: the media id is neither the live article's hero nor an upload node of its body (frozen string). */
 export const mediaNotInBody = () => json({ ok: false, status: "media_not_in_body" }, 422);
 /** 409: the stored values differ from `expected` (or a post-write mismatch, rolled back). */
 export const mediaConflict = (current: HubMediaMeta) => json({ ok: false, status: "media_conflict", current }, 409);
