@@ -125,6 +125,7 @@ Update this group when:
 | `GET /api/cron/publish-scheduled`, `/unpin-expired`, `/refresh-ai-leaderboard` | `CRON_SECRET` bearer (fail-**closed** in production if unset; open in non-production for local `curl`) | **Internal** — Vercel Cron only | Run across **all tenants** in one pass; there is no per-tenant cron entry. |
 | `GET /api/preview/mint` | Payload human session (`payload.auth()`) | **Internal** — the admin "Preview" button | Verifies the signed-in user can access the article's tenant, mints a short-lived HMAC token (`signPayload`, 10 min), redirects to that tenant's own `frontendUrl`. |
 | `GET /api/hub/articles` | Hub engine bearer token (`authenticateHubEngine`, requires `ContentEngines.hubRead`) | **Internal** — consumed by APCGHub in the separate `content-engine` repo | The ONLY multi-tenant machine read in this repo (APCGHub P4 / CMS-1, 2026-09-24). Read-only. Filters `workflowStatus`, never `_status`. A tenant outside the engine's grant is a 403, never a silent drop. No rate limit (see §Cross-tenant reads). |
+| `GET /api/hub/article-images`, `GET /api/hub/article-images/{id}?tenant=<slug>` | Hub engine bearer token (`authenticateHubEngine`, `hubRead` only) | **Internal** — APCGHub Social › Reels (content-engine) | READ ONLY, merged apcg-cms#96 (`0f05219`), live 29-12-26. See §Cross-tenant reads → ARTICLE PICTURES. |
 | `GET /api/hub/articles/{id}?tenant=<slug>` | Hub engine bearer token (`authenticateHubEngine`, `hubRead` only — no `hubWrite`) | **Internal** — consumed by APCGHub's article view page (content-engine Hub-3) | APCGHub P4 / CMS-4. ONE article, ONE tenant, every `workflowStatus` (hidden/archived included), full fields + body as Markdown (`bodyMarkdown` + `bodyState`). Never a 500 for a body problem. See §Cross-tenant reads → READ ONE ARTICLE. |
 | `POST /api/hub/articles`, `PATCH /api/hub/articles/{id}`, `GET /api/hub/articles/{id}?view=edit` | Hub AUTHOR engine bearer token (`authenticateHubAuthorEngine`: `hubRead` + `hubAuthor`) | **Internal** — consumed by the APCGHub composer (content-engine P5.1) | Create / edit a TEXT draft (Markdown body in, Lexical out); never publishes. APCGHub P5.1, apcg-cms#25. See §Cross-tenant reads → AUTHOR DRAFTS. |
 | `POST /api/hub/articles/{id}/publish`, `POST /api/hub/articles/{id}/schedule` | Hub WRITE engine bearer token (`authenticateHubWriteEngine`: `hubRead` + `hubWrite`) | **Internal** — APCGHub composer (content-engine P5.2) | Publish / schedule / unschedule ONE hub-authored draft; merged (`#33`, `#34`). See §HUB AUTHORING P5.1b–P5.6. |
@@ -504,6 +505,23 @@ closes when the owner opens a few real articles through the hub's article view).
 **FIXED 2026-09-28 (CMS-4b, shared with CMS-3):** an id past `int4` used to return HTTP 500 + one
 `integration_error` log row here too; it now returns the same byte-identical 404 body as a missing
 or wrong-tenant article, no log row. See the WRITE section above for the helper and probe.
+
+---
+
+### ARTICLE PICTURES (2026-12-29, Social › Reels) — published articles by picture count, read only
+
+Logic in `src/lib/hub-article-images.ts` (its docblock is the authority on what counts as a picture);
+routes in `src/app/api/hub/article-images/`. Auth and tenant narrowing as `GET /api/hub/articles`;
+the detail route as `/api/hub/articles/{id}`.
+
+- List: `tenants`, `sort=quality|time` (default `quality`), `days=30|90`, `min` (default 4), `page`,
+  `limit` (default 24, max 48). Only `workflow_status = 'published'`, never `_status`.
+- Detail: the article's pictures in reading order (hero first, repeats once), plus `totalImages` =
+  the count BEFORE unreadable media are left out of `images`, so a caller can report a gap.
+- "Sharp" = short edge >= 1000 px (`SHARP_SHORT_EDGE`, echoed as `sharpShortEdge`); size only.
+- The list reads every published body (no index on `body`); each call logs `ms=` / `sql=`.
+  Production 29-12-26: 1.23 to 1.83 s over 12 tenants, 0.1 to 0.3 s for one, detail about 20 ms
+  (gate: 3 s). No migration, no env var.
 
 ---
 
