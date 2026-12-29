@@ -12,6 +12,8 @@
  * with fewer pictures (even none) answers 200.
  *
  * What counts as a picture and its order: src/lib/hub-article-images.ts (the list's own rule).
+ * `totalImages` = pictures in that order BEFORE unreadable ones are left out of `images`; each
+ * `position` keeps its number, so the hub can name every missing picture, the last one included.
  *
  * WRITES: none on success; ActivityLog rows only for `engine_tenant_denied` / `integration_error`.
  */
@@ -127,6 +129,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         ok: true,
         sharpShortEdge: SHARP_SHORT_EDGE,
         article: { id: articleId, tenant: { slug: tenant.slug }, publishedAt: article.publishedAt ?? null },
+        totalImages: order.length,
         images,
       },
       200,
